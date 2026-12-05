@@ -1,0 +1,17 @@
+{
+  "domain": "harf_polygroup",
+  "name": "Polygroup Trees",
+  "codeowners": [
+    "@twasilczyk"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "radio_frequency"
+  ],
+  "documentation": "https://github.com/twasilczyk/harf-polygroup",
+  "integration_type": "device",
+  "iot_class": "assumed_state",
+  "issue_tracker": "https://github.com/twasilczyk/harf-polygroup/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

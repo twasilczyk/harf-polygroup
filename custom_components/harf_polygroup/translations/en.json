@@ -1,0 +1,183 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose radios",
+        "data": {
+          "transmitter": "Transmitter",
+          "receiver": "Receiver"
+        },
+        "description": "Choose a native OOK transmitter. An optional receiver can learn the original remote and track its commands."
+      },
+      "reconfigure": {
+        "title": "Choose radios",
+        "data": {
+          "transmitter": "Transmitter",
+          "receiver": "Receiver"
+        },
+        "description": "Choose a native OOK transmitter. An optional receiver can learn the original remote and track its commands."
+      },
+      "learn": {
+        "title": "Identify remote"
+      },
+      "retry": {
+        "title": "No remote detected",
+        "description": "Check the receiver and press a remote button when listening starts, or select the model.",
+        "menu_options": {
+          "learn": "Listen again",
+          "model": "Select model manually"
+        }
+      },
+      "model": {
+        "title": "Choose the remote model",
+        "data": {
+          "model": "Model"
+        }
+      },
+      "power": {
+        "title": "Tree power",
+        "data": {
+          "smart_plug": "Smart plug"
+        },
+        "description": "Choose the switch supplying this tree, or leave it empty for RF-only control."
+      },
+      "supply": {
+        "title": "Choose the power supply",
+        "data": {
+          "power_supply": "Power supply"
+        }
+      }
+    },
+    "progress": {
+      "listening": "Press a button on the original remote within 30 seconds."
+    },
+    "error": {
+      "duplicate_plug": "This smart plug already controls another configured tree. Select a different switch.",
+      "shared_requires_plugs": "Trees with the same RF address need a separate smart plug for each tree. Configure the existing tree's plug first.",
+      "transmitter_unusable": "Select an available OOK transmitter supporting this tree's frequency.",
+      "receiver_unusable": "Select an available OOK receiver or clear the receiver field.",
+      "plug_unavailable": "Check that the selected switch exists and reports on or off."
+    },
+    "abort": {
+      "duplicate_plug": "This smart plug already controls another configured tree. Select a different switch.",
+      "shared_requires_plugs": "Trees with the same RF address need a separate smart plug for each tree. Configure the existing tree's plug first.",
+      "reconfigure_successful": "Tree configuration updated."
+    }
+  },
+  "selector": {
+    "power_supply": {
+      "options": {
+        "small": "8 W (TS-8W29V)",
+        "medium": "26 W (TS-26WL29V)",
+        "large": "48 W (TS-48W29V)",
+        "xlarge": "100 W (extrapolated)"
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "automatic": {
+        "name": "Automatic synchronization"
+      },
+      "manual": {
+        "name": "Manual synchronization"
+      }
+    },
+    "sensor": {
+      "rf_mode": {
+        "name": "RF mode",
+        "state": {
+          "steady_white": "Steady white",
+          "fading_white": "Fading white",
+          "steady_color": "Steady color",
+          "fading_color": "Fading color",
+          "fading_mixed": "Fading mixed"
+        }
+      },
+      "rf_white": {
+        "name": "RF white brightness"
+      },
+      "rf_color": {
+        "name": "RF color brightness"
+      },
+      "sync_status": {
+        "name": "Synchronization status",
+        "state": {
+          "unknown": "Unknown",
+          "synchronizing": "Synchronizing",
+          "restored": "Restored",
+          "estimated": "Estimated",
+          "interrupted": "Interrupted"
+        }
+      }
+    },
+    "binary_sensor": {
+      "rf_power": {
+        "name": "RF power"
+      },
+      "supply_power": {
+        "name": "Supply power"
+      },
+      "receiver": {
+        "name": "RF receiver"
+      }
+    },
+    "number": {
+      "white_brightness": {
+        "name": "White brightness"
+      },
+      "color_brightness": {
+        "name": "Color brightness"
+      }
+    },
+    "switch": {
+      "enforce_white": {
+        "name": "Enforce white brightness"
+      },
+      "enforce_color": {
+        "name": "Enforce color brightness"
+      }
+    }
+  },
+  "exceptions": {
+    "duplicate_plug": {
+      "message": "This smart plug already controls another configured tree. Select a different switch."
+    },
+    "shared_requires_plugs": {
+      "message": "Trees with the same RF address need a separate smart plug for each tree. Configure the existing tree's plug first."
+    },
+    "transmitter_unusable": {
+      "message": "Select an available OOK transmitter supporting this tree's frequency."
+    },
+    "receiver_unusable": {
+      "message": "Select an available OOK receiver or clear the receiver field."
+    },
+    "plug_unavailable": {
+      "message": "Check that the selected switch exists and reports on or off."
+    },
+    "plug_timeout": {
+      "message": "The switch did not confirm the requested state. Check the plug before trying again."
+    },
+    "sync_required": {
+      "message": "Press Manual synchronization until you see the tree go dark, then retry the request."
+    },
+    "isolation_failed": {
+      "message": "Check that each tree sharing this RF address is loaded and its power switch is available."
+    },
+    "restore_failed": {
+      "message": "A temporarily isolated tree could not be powered back on. Check its switch."
+    },
+    "interrupted": {
+      "message": "Another operation or an external change interrupted the tree command. Check the tree before retrying."
+    },
+    "invalid_effect": {
+      "message": "Choose one of the five supported tree effects."
+    },
+    "invalid_level": {
+      "message": "Choose a whole brightness level from 1 to 13."
+    },
+    "rf_failed": {
+      "message": "RF submission failed. Check the transmitter and synchronize the tree if its state is uncertain."
+    }
+  }
+}

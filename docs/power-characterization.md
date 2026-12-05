@@ -67,4 +67,10 @@ PDT002 with borrowed TS-48W29V: power-down threshold 3515–3554, versus ~1150 w
 
 ## Final implementation
 
+The integration also offers an **unvalidated 100 W (xlarge) profile** as a
+conservative extrapolation. Allow 4000 ms after confirmed power-up, 12000 ms
+for discharge, and 16000 ms of continuous OFF time for a full reset. Extra
+persistence delay is 0 ms after estimated RF completion. No 100 W supply was
+measured in these trials. Select the profile explicitly when using that supply.
+
 Include a per-physical-tree `Power supply` selector (Small 8 W / Medium 26 W / Large 48 W) when a smart plug is configured. Default PDT005 → Small, PDT002 → Medium, PDT015 → Large. Keep profile constants separate from RF protocol definitions. PSU labels are selection aids, not guarantees of timing. Implement the selector together with final power orchestration; current diagnostics remain temporary.

@@ -1,0 +1,47 @@
+{
+  "entity": {
+    "button": {
+      "automatic": {
+        "default": "mdi:autorenew"
+      },
+      "manual": {
+        "default": "mdi:sync"
+      }
+    },
+    "sensor": {
+      "rf_mode": {
+        "default": "mdi:pine-tree"
+      },
+      "rf_white": {
+        "default": "mdi:brightness-6"
+      },
+      "rf_color": {
+        "default": "mdi:brightness-6"
+      },
+      "sync_status": {
+        "default": "mdi:sync"
+      }
+    },
+    "number": {
+      "white_brightness": {
+        "default": "mdi:brightness-6"
+      },
+      "color_brightness": {
+        "default": "mdi:brightness-6"
+      }
+    },
+    "switch": {
+      "enforce_white": {
+        "default": "mdi:brightness-auto"
+      },
+      "enforce_color": {
+        "default": "mdi:brightness-auto"
+      }
+    },
+    "light": {
+      "light": {
+        "default": "mdi:pine-tree"
+      }
+    }
+  }
+}
