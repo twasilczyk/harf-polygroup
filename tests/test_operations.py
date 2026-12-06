@@ -1,7 +1,8 @@
 import asyncio
+from unittest.mock import patch
 
 import pytest
-from homeassistant.components.radio_frequency import RadioFrequencyReceivedSignal
+from homeassistant.components.radio_frequency import DATA_COMPONENT, RadioFrequencyReceivedSignal
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.harf_polygroup.native import receivers
@@ -28,6 +29,102 @@ async def test_shared_sequence_one_isolation_window(rig, radios, reverse):
     assert all(cmd.repeat_count == 0 for *_, cmd in samples)
     assert transitions[-1][2] >= samples[-1][0] + (burst.duration + burst.period) / 1e6
     assert a.rf.mode == Mode.FADING_COLOR and b.rf.mode == Mode.STEADY_WHITE
+
+
+async def test_isolation_honors_each_siblings_report_to_relay_delay(rig, radios):
+    create, manager, transitions = rig
+    target = await create(plug="target", plug_delay=100)
+    a = await create(plug="one", plug_delay=100)
+    b = await create(plug="two", plug_delay=1600)
+    for tree in (target, a, b):
+        tree.rf = Estimate(True, Mode.STEADY_WHITE)
+        tree.desired = True
+    sent = []
+    radios[0].sent = lambda _: sent.append(manager.clock.now())
+    await target.operate("on", Mode.STEADY_COLOR)
+    off_at = {eid: when for eid, state, when in transitions if state == "off"}
+    on_at = {eid: when for eid, state, when in transitions if state == "on"}
+    assert sent[0] == pytest.approx(max(off_at["switch.one"] + 0.5, off_at["switch.two"] + 2))
+    burst = encode(target.model, Command.NEXT)
+    assert sent[1] - sent[0] == pytest.approx((burst.duration + burst.silence) / 1e6)
+    assert on_at["switch.two"] >= off_at["switch.two"] + 2
+    assert on_at["switch.one"] >= on_at["switch.two"] + 3.1
+    assert len(transitions) == 4 and target.rf.mode == Mode.STEADY_COLOR
+
+
+async def test_live_delay_update_waits_for_sibling_isolation_and_updates_next_operation(
+    hass, rig, radios
+):
+    create, manager, transitions = rig
+    target = await create(plug="target")
+    sibling = await create(plug="sibling")
+    for tree in (target, sibling):
+        tree.rf = Estimate(True, Mode.STEADY_WHITE)
+        tree.desired = True
+    submitted, release = asyncio.Event(), asyncio.Event()
+    entry = hass.config_entries.async_get_entry(sibling.entry_id)
+    original = radios[0].async_send_command
+
+    async def send(command):
+        await original(command)
+        submitted.set()
+        await release.wait()
+
+    with patch.object(radios[0], "async_send_command", send):
+        async with asyncio.timeout(2):
+            operation = asyncio.create_task(target.operate("on", Mode.FADING_WHITE))
+            try:
+                await submitted.wait()
+                assert sibling.plug.on is False
+                setting = asyncio.create_task(sibling.set_plug_delay(1500))
+                await asyncio.sleep(0)
+                assert not setting.done() and sibling.plug.delay_ms == 0
+                assert entry.data["smart_plug_delay"] == 0
+            finally:
+                release.set()
+            await asyncio.gather(operation, setting)
+    assert sibling.plug.on and entry.data["smart_plug_delay"] == sibling.plug.delay_ms == 1500
+    assert [value for _, value, _ in transitions] == ["off", "on"]
+
+    sent = []
+    radios[0].sent = lambda _: sent.append(manager.clock.now())
+    await target.operate("on", Mode.STEADY_COLOR)
+    assert len(sent) == 1
+    off_at = transitions[-2][2]
+    assert sent[0] - off_at == pytest.approx((sibling.supply.discharge + 1500) / 1000)
+    assert [value for _, value, _ in transitions] == ["off", "on", "off", "on"]
+
+
+async def test_captured_shared_address_press_across_receiver_subscriptions(
+    hass, rig, radios, captured_frames
+):
+    create, manager, _ = rig
+    first = radios[1]
+    second = type(first)()
+    second._attr_unique_id = "second_receiver"
+    await hass.data[DATA_COMPONENT].async_add_entities([second])
+    target = await create(plug="one", receiver=first)
+    sibling = await create(plug="two", receiver=second)
+    target.rf = Estimate(True, Mode.STEADY_WHITE)
+    sibling.rf = Estimate(True, Mode.STEADY_WHITE)
+    hass.states.async_set("switch.two", "off")
+    await hass.async_block_till_done()
+    manager.clock.time += 2
+    rev = target.group.revision
+    callbacks = [
+        [555, -10000],
+        *[list(captured_frames[Model.PDT005])] * 6,
+        list(captured_frames["pdt005_incomplete"]),
+    ]
+    for pulses in callbacks:
+        first.emit(RadioFrequencyReceivedSignal(pulses))
+        manager.clock.time += 0.01
+        second.emit(RadioFrequencyReceivedSignal(pulses))
+        manager.clock.time += 0.115
+    assert target.group.revision == rev + 1
+    assert target.rf.mode == Mode.FADING_WHITE
+    assert sibling.rf.mode == Mode.STEADY_WHITE and not sibling.desired
+    assert not radios[0].commands
 
 
 async def test_unavailable_and_external_off_sibling(rig, radios, hass):

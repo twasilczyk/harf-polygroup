@@ -72,6 +72,44 @@ async def test_different_identities_serialize_at_one_transmitter(rig, radios):
     assert a.rf.power is b.rf.power is False
 
 
+async def test_waiting_identity_transmits_before_next_brightness_step(rig, radios):
+    create, manager, _ = rig
+    a = await create(Model.PDT015)
+    b = await create(Model.PDT002)
+    a.rf = Estimate(True, Mode.STEADY_WHITE, 4, 8)
+    entered, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sent = []
+    transmit = a.radio.send
+
+    async def submit(c):
+        assert a.radio.lock.locked()
+        sent.append((c, manager.clock.now()))
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+
+    async def send(model, *args):
+        if model is b.model:
+            waiting.set()
+        await transmit(model, *args)
+
+    with patch.object(a.radio, "send", send), patch.object(radios[0], "async_send_command", submit):
+        async with asyncio.timeout(2):
+            await a.operate("on", level=8)
+            worker = a._brightness_task
+            try:
+                await entered.wait()
+                other = asyncio.create_task(b.operate("manual"))
+                await waiting.wait()
+            finally:
+                release.set()
+            await asyncio.gather(worker, other)
+    assert [c.frequency for c, _ in sent] == [433895000, 433929360, *[433895000] * 3]
+    for (first, first_time), (_, second_time) in zip(sent, sent[1:], strict=False):
+        assert second_time - first_time >= (first.burst.duration + first.burst.silence) / 1e6 - 1e-9
+    assert a.rf.white == 8 and b.rf.power is False
+
+
 async def test_partial_discharge_external_power_and_brightness_memory(rig, hass, radios):
     create, manager, _ = rig
     tree = await create(Model.PDT002, plug="one")
@@ -108,9 +146,8 @@ async def test_delayed_echo_and_independent_steady_memory(rig, radios):
     create, manager, _ = rig
     tree = await create(Model.PDT002, receiver=True)
     tree.rf = Estimate(True, Mode.STEADY_WHITE, None, 8)
-    tree.brightness[Mode.STEADY_WHITE].enabled = True
-    tree.brightness[Mode.STEADY_WHITE].level = 3
-    await tree.operate("on", Mode.STEADY_WHITE)
+    await tree.operate("on", Mode.STEADY_WHITE, level=3)
+    await tree._brightness_task
     assert len(radios[0].commands) == 14
     assert (tree.rf.white, tree.rf.color) == (3, 8)
     echo = RadioFrequencyReceivedSignal(list(encode(tree.model, Command.UP).pulses))
@@ -118,8 +155,9 @@ async def test_delayed_echo_and_independent_steady_memory(rig, radios):
     assert tree.rf.white == 3
     manager.clock.time += 1.0
     radios[1].emit(echo)
-    assert tree.rf.white == 4 and tree.brightness[Mode.STEADY_WHITE].level == 3
-    await tree.operate("on", Mode.STEADY_WHITE)
+    assert tree.rf.white == 4 and len(radios[0].commands) == 14
+    await tree.operate("on", Mode.STEADY_WHITE, level=3)
+    await tree._brightness_task
     assert len(radios[0].commands) == 15 and tree.rf.white == 3
 
 

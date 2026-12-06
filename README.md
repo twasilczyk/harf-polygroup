@@ -30,7 +30,9 @@ Compatibility is limited to these three characterized combinations. Use a transm
 3. Optionally select the switch that supplies **only this tree**. Select its power supply by the label on the adapter. The defaults are 8 W for PDT005, 26 W for PDT002 and 48 W for PDT015. The 100 W option uses conservative **unvalidated extrapolated timings**.
 4. Configure each physical tree separately. Shared addresses require a different smart plug on every tree, including entries that are currently disabled or unloaded. A plug can serve only one entry across the integration.
 
-Use **Reconfigure** to replace a radio or plug, clear optional hardware or change the power supply. Device identity and the IDs of retained entities follow the physical tree's config entry. A registry rename of the same hardware keeps its binding.
+Use **Reconfigure** to change the radios, smart plug, and power supply on one screen. The power supply selection is ignored when no smart plug is selected. Device identity and the IDs of retained entities follow the physical tree's config entry. A registry rename of the same hardware keeps its binding.
+
+If a smart plug reports before its relay changes, enter **Additional smart plug delay** on the tree device's **Configuration** card. The delay defaults to 0 ms and accepts values up to 10,000 ms in 100 ms steps. Changes take effect after any active operation for that RF address, including sibling restoration. Reconfiguring the same plug keeps its value. Replacing or removing the plug resets it to 0 ms.
 
 ## Daily use
 
@@ -38,9 +40,17 @@ The light supports five effects in receiver order: **Steady white**, **Fading wh
 
 The light shows one toggle when its power state is known and separate on/off controls when the estimate is unknown. A smart plug can go off and back on immediately when the receiver was known to be RF on. If turning on relies on an AC reset, the integration waits for the remaining reset time. RF commands still observe the supply's startup time and the receiver's command spacing.
 
-On the two brightness-capable models, enable **Enforce white brightness** or **Enforce color brightness** and set the corresponding level from 1 to 13. Enabling enforcement or moving the slider adjusts a powered tree immediately in the matching steady mode. With the tree off, in another effect, or at an unknown mode, HA saves the level for the next matching operation. The original remote changes the estimate independently of the configured level.
+The light shows an accepted power or effect target immediately, including when the receiver must step through several modes. RF and supply diagnostics still show the estimates or observations from each physical step. Power and effect service calls wait for the physical operation, and an interrupted operation reconciles the light with the state still known.
 
-Unknown brightness can require up to 18 commands to reach a known endpoint and then the target. A new power or effect request takes priority over the remaining adjustments. A burst already submitted finishes before power is cut, and shared trees complete any required isolation cleanup.
+PDT015 and PDT002 expose a dimmer on the main light in **Steady white** and **Steady color**. Each mode remembers its own brightness across effect changes and power cycles. HA maps its slider to 13 receiver levels. If the current level is unknown, the slider stays usable with no displayed value. Original remote presses update the estimate when possible. Fading effects and PDT005 use on/off controls.
+
+Brightness changes require an explicit HA request. A `light.turn_on` call can select a steady effect and set its brightness together. If the call selects a fading effect, the effect takes precedence. A brightness-only call in a fading effect asks you to select a steady effect first. Brightness zero turns the light off.
+
+With a known level, an adjustment sends only the commands needed to reach the target. An unknown level can require up to 18 commands to reach the nearer endpoint and then the target. HA shows the accepted target immediately and completes the brightness service call before the RF adjustment finishes. A combined request establishes power and effect first. The RF brightness diagnostics show the inferred level as commands complete. If an adjustment fails or is abandoned, the light returns to the latest estimate or shows the brightness as unknown.
+
+Rapid slider changes coalesce to the latest target. Power, effect and synchronization requests can stop remaining brightness commands after the current burst completes. Trees sharing an RF address may still need to wait for supply isolation and restoration.
+
+On upgrade, HA removes the former brightness switches, configuration numbers and their saved settings. The light and RF diagnostic entities retain their IDs. Automations can set brightness with `light.turn_on`.
 
 ## Synchronization
 
@@ -55,11 +65,32 @@ An observed external switch change takes precedence. A remote press or competing
 
 ## Reading the diagnostics
 
+**Synchronization status** reports **Unknown** when RF power or the active mode is unknown. **Synchronizing** means a power or mode synchronization is in progress. In a known steady effect on a dimmable model, **Brightness unknown** identifies missing brightness information for that effect. An explicit brightness adjustment then shows **Synchronizing brightness** until it reaches the requested level. The light stays interactive throughout brightness recovery. **Estimated** means HA has the required information for the current state. The tree sends no acknowledgment. **Interrupted** indicates an operation failed, and **Restored** identifies a retained estimate backed by continuous supply-off evidence. A switch can confirm supply power is off while internal RF state is still unknown.
+
 **RF power**, **RF mode** and the two model-dependent brightness values are estimates of receiver state and memory. RF mode can retain the last active mode while RF is off. **Supply power** reports the switch separately. **RF receiver** shows the optional radio connection. A continuous receiver outage of 60 seconds clears current RF estimates while retaining desired state and plug observations. Transmission remains possible where the operation can be planned safely.
 
 The trees provide no acknowledgment. A remote observation can reach several powered trees, and delayed echoes can look like original presses. An identical remote press overlapping a local burst or its echo window is indistinguishable from an echo. Native RF completion uses estimated encoded airtime plus a frame-period margin after submission returns. Unusually delayed provider execution, missed commands and unobserved external actions can cause drift.
 
-Restart and reload restore desired state and brightness configuration passively. Current RF diagnostics start unknown across an unobserved interruption. During a reload within the same HA session, receiver memory can be retained if the same switch stayed continuously off and the supply had already discharged. Synchronization status labels this state **Restored**. Use the synchronization controls if the physical tree and HA disagree.
+Restart and reload restore desired power and effect passively. HA saves the two RF brightness estimates independently, including unknown values. RF diagnostics start unknown across an unobserved interruption. During a reload within the same HA session, receiver memory can be retained if the same switch stayed continuously off and the supply had already discharged. Synchronization status labels this state **Restored**. Synchronization establishes power and mode. Explicit dimming can recover unknown brightness.
+
+A newly configured tree starts with unknown RF state and assumed-state light controls, even if HA already knows that its smart plug is off. The supply power diagnostic reports the plug independently.
+
+## Capturing receiver or learning problems
+
+Polygroup accepts full waveforms and receiver-delimited callbacks matching the captured PDT002 and PDT005 frame shapes. Some receivers omit the long header pulses. The decoder still requires the full timed payload, a valid stop pulse, and a receiver idle suffix. It collapses repeats using command identity, OEM frame counts, callback cadence and available framing markers. Identical presses with no visible boundary or pause can be indistinguishable from repeats if callbacks are missing.
+
+Enable the integration's debug logger in Home Assistant:
+
+```yaml
+logger:
+  logs:
+    custom_components.harf_polygroup: debug
+```
+
+1. Start learning with the same receiver and settings that failed. Note the remote model, button, receiver model, firmware version, and receiver idle setting if known.
+2. Give the original remote one short press at a time. Capture three presses at least two seconds apart. Include a working PDT015 press with the same receiver if available. Keep all `RX receiver=…` lines from before the first press to at least a second after the last one, along with the decoded, rejected, and learning completion lines. Keep each signed `pulses=[…]` array and its callback timestamp intact.
+3. If learning fails, finish setup using manual model selection and the same receiver. Repeat the presses in normal operation and capture the `purpose=operation` lines. Keep the learning session through its timeout, even if it logged no RF callbacks.
+4. If the dialog still spins after `Learning complete`, note whether the browser received `data_entry_flow_progressed` for that flow and whether its next flow request returned the menu or power form. Share the event and response status without credentials.
 
 ## Measurements and development
 

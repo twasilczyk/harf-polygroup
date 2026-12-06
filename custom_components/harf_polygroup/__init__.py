@@ -15,11 +15,10 @@ from .tree import Tree
 type TreeEntry = ConfigEntry[Tree]
 PLATFORMS = [
     Platform.LIGHT,
-    Platform.SWITCH,
-    Platform.NUMBER,
     Platform.BUTTON,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
+    Platform.NUMBER,
 ]
 
 
@@ -41,11 +40,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: TreeEntry) -> bool:
         await tree.close()
         manager.trees.pop(entry.entry_id, None)
         raise
-    # Conditional entities can disappear after an explicit reconfiguration.
+    # Remove retired brightness controls and conditional entities after reconfiguration.
     registry = er.async_get(hass)
     for key, keep in (
+        ("enforce_white", False),
+        ("enforce_color", False),
+        ("enforce_brightness", False),
+        ("white_brightness", False),
+        ("color_brightness", False),
         ("automatic", tree.plug),
         ("supply_power", tree.plug),
+        ("smart_plug_delay", tree.plug),
         ("receiver", tree.receiver),
     ):
         if not keep:
@@ -57,8 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TreeEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: TreeEntry) -> bool:
     tree = entry.runtime_data
-    tree.closing = True
-    tree.group.revision += 1
+    tree.begin_close()
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         tree.closing = False
         return False

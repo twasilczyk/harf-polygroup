@@ -33,7 +33,15 @@ class EstimateSensor(TreeEntity, SensorEntity):
             self._attr_options = (
                 [m.value for m in Mode]
                 if key == "rf_mode"
-                else ["unknown", "estimated", "restored", "synchronizing", "interrupted"]
+                else [
+                    "unknown",
+                    "brightness_unknown",
+                    "synchronizing",
+                    "synchronizing_brightness",
+                    "estimated",
+                    "restored",
+                    "interrupted",
+                ]
             )
 
     @property

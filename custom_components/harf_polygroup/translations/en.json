@@ -10,12 +10,14 @@
         "description": "Choose a native OOK transmitter. An optional receiver can learn the original remote and track its commands."
       },
       "reconfigure": {
-        "title": "Choose radios",
+        "title": "Reconfigure tree",
         "data": {
           "transmitter": "Transmitter",
-          "receiver": "Receiver"
+          "receiver": "Receiver",
+          "smart_plug": "Smart plug",
+          "power_supply": "Power supply"
         },
-        "description": "Choose a native OOK transmitter. An optional receiver can learn the original remote and track its commands."
+        "description": "Choose the radios and optional smart plug for this tree. The power supply selection is ignored without a smart plug."
       },
       "learn": {
         "title": "Identify remote"
@@ -75,6 +77,21 @@
     }
   },
   "entity": {
+    "light": {
+      "light": {
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "steady_white": "Steady white",
+              "fading_white": "Fading white",
+              "steady_color": "Steady color",
+              "fading_color": "Fading color",
+              "fading_mixed": "Fading mixed"
+            }
+          }
+        }
+      }
+    },
     "button": {
       "automatic": {
         "name": "Automatic synchronization"
@@ -104,7 +121,9 @@
         "name": "Synchronization status",
         "state": {
           "unknown": "Unknown",
+          "brightness_unknown": "Brightness unknown",
           "synchronizing": "Synchronizing",
+          "synchronizing_brightness": "Synchronizing brightness",
           "restored": "Restored",
           "estimated": "Estimated",
           "interrupted": "Interrupted"
@@ -123,19 +142,8 @@
       }
     },
     "number": {
-      "white_brightness": {
-        "name": "White brightness"
-      },
-      "color_brightness": {
-        "name": "Color brightness"
-      }
-    },
-    "switch": {
-      "enforce_white": {
-        "name": "Enforce white brightness"
-      },
-      "enforce_color": {
-        "name": "Enforce color brightness"
+      "smart_plug_delay": {
+        "name": "Additional smart plug delay"
       }
     }
   },
@@ -173,11 +181,14 @@
     "invalid_effect": {
       "message": "Choose one of the five supported tree effects."
     },
-    "invalid_level": {
-      "message": "Choose a whole brightness level from 1 to 13."
-    },
     "rf_failed": {
       "message": "RF submission failed. Check the transmitter and synchronize the tree if its state is uncertain."
+    },
+    "brightness_fading": {
+      "message": "Choose Steady white or Steady color before adjusting brightness."
+    },
+    "invalid_smart_plug_delay": {
+      "message": "Enter a delay from 0 to 10000 milliseconds in increments of 100."
     }
   }
 }

@@ -116,12 +116,17 @@ def watch(hass: HomeAssistant, uuid: str, update: Callable[[State | None], None]
         update(hass.states.get(eid) if eid else None)
 
     unsub = hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, bind)
-    bind()
 
     @callback
     def close() -> None:
         unsub()
         listeners.close()
+
+    try:
+        bind()
+    except BaseException:
+        close()
+        raise
 
     return close
 
@@ -131,30 +136,64 @@ def listen(
     uuid: str,
     receive: Callable[[RadioFrequencyReceivedSignal], None],
     connection: Callable[[bool], None],
+    *,
+    purpose: str = "operation",
 ) -> CALLBACK_TYPE:
     detach: CALLBACK_TYPE | None = None
+    last_callback: float | None = None
+
+    @callback
+    def received(signal: RadioFrequencyReceivedSignal) -> None:
+        nonlocal last_callback
+        now = hass.loop.time()
+        _LOGGER.debug(
+            "RX receiver=%s purpose=%s monotonic=%.6f delta=%s count=%d modulation=%s, pulses=%s",
+            uuid,
+            purpose,
+            now,
+            None if last_callback is None else now - last_callback,
+            len(signal.timings),
+            signal.modulation,
+            signal.timings,
+        )
+        last_callback = now
+        receive(signal)
+
+    @callback
+    def disconnect() -> None:
+        nonlocal detach, last_callback
+        release, detach = detach, None
+        last_callback = None
+        if release:
+            try:
+                release()
+            except HomeAssistantError:
+                _LOGGER.debug("RF unsubscribe failed for %s (%s)", uuid, purpose, exc_info=True)
 
     @callback
     def update(state: State | None) -> None:
         nonlocal detach
         if not online(state):
-            if detach:
-                detach()
-                detach = None
+            disconnect()
         elif detach is None:
             try:
-                detach = async_subscribe_receiver(hass, uuid, receive)
+                detach = async_subscribe_receiver(hass, uuid, received)
             except HomeAssistantError:
-                _LOGGER.debug("Waiting for RF receiver %s", uuid)
+                _LOGGER.debug("RF subscription failed for %s (%s)", uuid, purpose, exc_info=True)
+            else:
+                _LOGGER.debug("RF subscription established for %s (%s)", uuid, purpose)
         connection(detach is not None)
 
-    stop = watch(hass, uuid, update)
+    try:
+        stop = watch(hass, uuid, update)
+    except BaseException:
+        disconnect()
+        raise
 
     @callback
     def close() -> None:
         stop()
-        if detach:
-            detach()
+        disconnect()
 
     return close
 
@@ -183,6 +222,7 @@ class Transmitter:
     def __init__(self, hass: HomeAssistant, uuid: str, clock: Clock) -> None:
         self.hass, self.uuid, self.clock = hass, uuid, clock
         self.lock = asyncio.Lock()
+        self._turn = asyncio.Lock()
         self.ready = 0.0
 
     async def send(
@@ -194,30 +234,36 @@ class Transmitter:
         deadlines: Callable[[float, float], None],
     ) -> None:
         """Hold the radio until estimated completion, including ambiguous submissions."""
-        async with self.lock:
-            await self.clock.until(self.ready)
-            check()
-            entry = er.async_get(self.hass).async_get(self.uuid)
-            if (
-                not entry
-                or entry.entity_id not in transmitters(self.hass, model)
-                or not online(self.hass.states.get(entry.entity_id))
-            ):
-                raise error("transmitter_unusable")
-            started()
-            try:
-                async with asyncio.timeout(10):
-                    await async_send_command(self.hass, self.uuid, Waveform(model, burst))
-            except Exception as exc:
-                raise error("rf_failed") from exc
-            finally:
-                # Native API returns submission status only. Measure from its return.
-                returned = self.clock.now()
-                complete = returned + (burst.duration + burst.period) / 1e6
-                cooldown = returned + (burst.duration + burst.silence) / 1e6
-                self.ready = max(complete, cooldown)
-                deadlines(complete, self.ready)
-                await self.clock.until(complete)
+        # FIFO admission lets an already waiting identity go ahead of the
+        # next brightness step. Group cooldowns elapse before joining this queue.
+        async with self._turn:
+            ready = self.ready
+            await self.clock.until(ready)
+            async with self.lock:
+                if self.ready > ready:
+                    await self.clock.until(self.ready)
+                check()
+                entry = er.async_get(self.hass).async_get(self.uuid)
+                if (
+                    not entry
+                    or entry.entity_id not in transmitters(self.hass, model)
+                    or not online(self.hass.states.get(entry.entity_id))
+                ):
+                    raise error("transmitter_unusable")
+                started()
+                try:
+                    async with asyncio.timeout(10):
+                        await async_send_command(self.hass, self.uuid, Waveform(model, burst))
+                except Exception as exc:
+                    raise error("rf_failed") from exc
+                finally:
+                    # Native API returns submission status only. Measure from its return.
+                    returned = self.clock.now()
+                    complete = returned + (burst.duration + burst.period) / 1e6
+                    cooldown = returned + (burst.duration + burst.silence) / 1e6
+                    self.ready = max(complete, cooldown)
+                    deadlines(complete, self.ready)
+                    await self.clock.until(complete)
 
 
 class Plug:
@@ -228,16 +274,22 @@ class Plug:
         hass: HomeAssistant,
         uuid: str,
         clock: Clock,
-        transition: Callable[[bool | None, float, bool], None],
+        transition: Callable[[bool | None, float | None, bool], None],
+        delay_ms: int = 0,
     ) -> None:
         self.hass, self.uuid, self.clock = hass, uuid, clock
         self.transition = transition
+        self.delay_ms = delay_ms
         self.on: bool | None = None
         self.since = clock.now()
         self.expected: bool | None = None
         self.changed = asyncio.Event()
         self.context = Context()
         self.stop = watch(hass, uuid, self._update)
+
+    def deadline(self, duration_ms: int) -> float:
+        """Allow for the relay and the supply from the observed transition."""
+        return self.since + (self.delay_ms + duration_ms) / 1000
 
     @property
     def off_state_token(self) -> str | None:
@@ -286,7 +338,7 @@ class Plug:
         if value == self.on:
             return
         now = self.clock.now()
-        elapsed = now - self.since if self.on is not None else -1.0
+        elapsed = max(0.0, now - self.deadline(0)) if self.on is not None else None
         internal = value is not None and value == self.expected
         self.expected = None
         self.on, self.since = value, now

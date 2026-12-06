@@ -32,6 +32,14 @@ class Group:
 
     def prioritize_power(self) -> None:
         self.power_generation += 1
+        self.wake_brightness()
+
+    def external_change(self) -> None:
+        self.revision += 1
+        self.wake_brightness()
+
+    def wake_brightness(self) -> None:
+        """Cancel only an unsent RF command's wait."""
         if self.brightness_wait:
             self.brightness_wait.cancel()
 
@@ -71,7 +79,7 @@ class Manager:
         if prev and prev[0] != source and prev[1] == cmd and now - prev[2] < 0.18:
             return
         group.observation = source, cmd, now
-        group.revision += 1
+        group.external_change()
         burst = encode(model, cmd)
         group.ready = max(group.ready, now + (burst.duration + burst.silence) / 1e6)
         receptive = [t for t in self.trees.values() if t.model == model and t.receptive]
@@ -90,8 +98,10 @@ class Operation:
         self.restore: list[tuple[Tree, int]] = []
         self.watchers = ExitStack()
 
-    def check(self) -> None:
-        if self.cancelled or self.tree.closing or self.revision != self.group.revision:
+    def check(self, *, allow_stopping: bool = False) -> None:
+        if self.revision != self.group.revision or (
+            not allow_stopping and (self.cancelled or self.tree.closing)
+        ):
             raise error("interrupted")
         if self.isolated:
             for sibling in self.tree.manager.siblings(self.tree):
@@ -99,7 +109,7 @@ class Operation:
                 if (
                     not plug
                     or plug.on is not False
-                    or self.tree.clock.now() < plug.since + sibling.supply.discharge / 1000
+                    or self.tree.clock.now() < plug.deadline(sibling.supply.discharge)
                 ):
                     raise error("isolation_failed")
 
@@ -121,7 +131,7 @@ class Operation:
         for sibling in siblings:
             plug = sibling.plug
             assert plug is not None
-            await self.tree.clock.until(plug.since + sibling.supply.discharge / 1000)
+            await self.tree.clock.until(plug.deadline(sibling.supply.discharge))
         self.isolated = True
         self.check()
 
@@ -131,14 +141,14 @@ class Operation:
             plug = sibling.plug
             assert plug is not None
             try:
-                await self.tree.clock.until(plug.since + sibling.supply.reset / 1000)
+                await self.tree.clock.until(plug.deadline(sibling.supply.reset))
                 if plug.on is None:
                     raise error("plug_unavailable")
                 if sibling.external_revision != revision:
                     continue
                 if plug.on is False:
                     await plug.set(True)
-                    await self.tree.clock.until(plug.since + sibling.supply.startup / 1000)
+                    await self.tree.clock.until(plug.deadline(sibling.supply.startup))
             except Exception as exc:
                 failure = exc
                 _LOGGER.exception(
@@ -147,28 +157,29 @@ class Operation:
         if failure:
             raise error("restore_failed") from failure
 
-    async def run(self, action: Callable[[Operation], Awaitable[None]]) -> None:
+    async def run(
+        self, action: Callable[[Operation], Awaitable[None]], *, brightness: bool = False
+    ) -> None:
         """Bound caller cancellation at command boundaries and join all cleanup."""
 
         async def execute() -> None:
             async with self.group.lock:
                 self.revision = self.group.revision
                 try:
-                    self.check()
+                    self.check(allow_stopping=brightness)
                     if self.tree.plug:
                         self.watchers.callback(self.tree.plug.watch_requests(self.tree.override))
                     try:
                         await action(self)
-                        self.check()
+                        self.check(allow_stopping=brightness)
                     finally:
                         await self.finish()
                     if self.revision != self.group.revision or self.cancelled:
                         raise error("interrupted")
-                except BaseException:
-                    self.tree.status = "interrupted"
+                except Exception:
+                    if not self.cancelled and not self.tree.closing:
+                        self.tree.status_provenance = "interrupted"
                     raise
-                else:
-                    self.tree.status = "estimated"
                 finally:
                     self.watchers.close()
                     self.tree.syncing = False
@@ -182,6 +193,8 @@ class Operation:
                 await asyncio.wait((task,))
             except asyncio.CancelledError as exc:
                 self.cancelled = True
+                if brightness and self.tree.pending_brightness is not None:
+                    self.group.wake_brightness()
                 cancellation = exc
         if cancellation is not None:
             raise cancellation from (None if task.cancelled() else task.exception())

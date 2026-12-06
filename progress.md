@@ -1,5 +1,75 @@
 # Polygroup Trees build progress
 
+## Power and effect control reporting
+
+1. Trace HA control requests, RF accounting, brightness preemption and restore boundaries.
+2. Add transient per-tree power and effect intent and reconcile it at operation boundaries.
+3. Exercise published HA states during queued controls, failures, overrides, isolation and unload, then run the full checks.
+
+Complete. Accepted power and effect targets are published separately from RF estimates and saved state. Requests retain RF execution order, and rapid toggles use the latest accepted power. Tests cover all active modes of the two cyclic models, direct commands, delayed plug confirmation, failures, external overrides, brightness preemption, isolation and reload.
+
+On HA 2026.12.0, all 364 tests passed with 134 dependency warnings. Ruff lint and formatting, basedpyright and the Git whitespace check passed. Tests use native HA entities with mocked radios and switches.
+
+## Configuration and fresh initialization
+
+1. Finish reconfiguration on one form and validate its candidate before writing.
+2. Expose the existing relay delay as a live configuration number, with changes serialized against RF and isolation.
+3. Keep fresh trees unsynchronized through the initial plug observation, then test restoration and passive setup.
+
+Complete. Reconfiguration saves all validated selections on one screen. The relay delay is a live configuration number for plugged trees and retains its config entry key. Delay updates wait for group operations to finish, and replacing the plug resets its delay. Fresh state remains unknown for all initial supply combinations, with or without RF learning.
+
+On HA 2026.12.0, 333 tests passed with 103 dependency warnings. Ruff lint and formatting, basedpyright and the Git whitespace check passed. Hassfest reported zero invalid integrations and two existing brand image size warnings. Validation used Home Assistant's form schema, mocked radios and switches, and the real config entry serialization path.
+
+## Final hardware validation
+
+1. Separate power/mode synchronization from brightness recovery on the existing sensor.
+2. Verify the staged relay-delay field through HA form serialization and exercise cumulative and restored timing.
+3. Replay the captured header-loss formats through decoding, learning and operational RX.
+
+Complete. The prior relay delay implementation was already staged locally. HA's frontend schema serializer exposes its numeric box during setup and reconfiguration, and tests cover persistence, removal, relay deadlines and restoration evidence. The captured PDT002 DOWN and PDT005 NEXT each apply once per press in native HA RX replay. PDT005's incomplete tail is rejected, and the full-header waveform tests and learning timeout coverage pass. Identical presses may be uncertain when callback loss removes both timing and framing evidence.
+
+On HA 2026.12.0, 323 tests passed. Ruff lint and formatting and basedpyright passed. Hassfest reported zero invalid integrations and two existing brand image size warnings. The supplied hardware captures were replayed through the native mock receiver.
+
+## Hardware validation follow-up
+
+1. Correct minimum brightness presentation and derive synchronization status from active receiver knowledge.
+2. Add and verify per-plug relay delay across power, isolation and restoration.
+3. Exercise native RF learning and HA flow notifications, improve RX diagnostics and test shared-address configuration.
+
+Complete in software. HA 2026.12.0 passed 304 tests covering brightness mapping and recovery status, optimistic relay timing and isolation, automatic flow refresh notifications, retry and cancellation cleanup, and passive shared-address setup. Ruff lint and formatting and basedpyright passed. Hassfest reported zero invalid integrations and two existing brand image size warnings.
+
+The tested native RX path handles all three reconstructed protocols, and deduplication now handles short trailing receiver idle markers. Native timing arrays from the failing PDT002 and PDT005 hardware are still needed to determine whether essential header or payload information reaches HA. The README includes the exact logger and capture steps. Manual second-tree setup did not change the first PDT005 in tests. A genuine shared-address remote command during learning can update the first tree.
+
+## Brightness responsiveness
+
+1. Use exact deltas for known levels and preserve reported estimates at the endpoints.
+2. Publish pending targets and run brightness in an owned background operation.
+3. Coalesce slider changes and prioritize competing controls at safe RF boundaries.
+
+Stage 1 passed 224 focused tests, including all 13×13 known and unknown brightness plans.
+
+Stage 2 passed a native HA service test with RF submission blocked. The service returned, the slider showed level 10, and the diagnostic and saved state still showed level 3.
+
+Stage 3 is complete. Barrier tests cover same-tree retargeting during cooldown, native submission and the completion guard, shared-address handoff, FIFO transmitter access, synchronization priority, external overrides, stale queued work, unload and config-flow reconfiguration. A combined request finishes its power and effect operation before starting the brightness worker. A shared-address tree may use a separate isolation window for each of those two operations.
+
+The final HA 2026.12.0 suite passed all 287 tests with mocked RF and smart plugs. The 69 warnings came from HA's HTTP server and the backoff dependency. Ruff lint and formatting, basedpyright and the Git whitespace check passed.
+
+## Native brightness and desynchronization recovery
+
+1. Retire enforcement entities and clean old settings without changing remaining IDs.
+2. Build explicit brightness planning and recovery on the existing RF operation and verify HA service and dashboard behavior.
+3. Test migration, interruption, power cycles and restart, then run the full checks.
+
+Complete. On HA 2026.12.0, all 273 tests passed with simulated hardware and controlled time. Ruff lint and formatting and basedpyright passed. Hassfest reported zero invalid integrations and two existing brand image size warnings. Upgrade tests cover legacy per-mode switches, the later shared switch, both configuration numbers, persisted setting removal and stable light and diagnostic IDs. The pinned HA frontend reads the published capability for slider visibility and keeps an unknown brightness value interactive.
+
+## Shared enforcement and light dimming
+
+1. Consolidate the two switches, migrate their saved flags and preserve both brightness targets.
+2. Report effect-specific light color modes and route native dimming through the existing interruptible RF operation.
+3. Verify migration, service behavior and status wording, then run the full checks.
+
+Complete. HA 2026.12.0 passed all 261 tests with simulated hardware. Tests cover every legacy switch combination, passive migration and reload, effect-dependent dashboard capabilities, combined effect/brightness calls, all 13 brightness levels, and fixed-brightness PDT005. Ruff lint and format checks and basedpyright passed. Hassfest reported zero invalid integrations and two size warnings for existing branding images. The README explains the Estimated status and the replacement switch.
+
 ## Hardware feedback follow-up
 
 1. Apply enabled brightness settings on the active steady mode and let new power requests interrupt brightness at safe RF boundaries.

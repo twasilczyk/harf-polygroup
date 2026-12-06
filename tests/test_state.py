@@ -34,7 +34,12 @@ def test_brightness(start, target):
         for cmd in seq:
             state.apply(Model.PDT015, cmd)
         assert (state.white, state.color) == (target, 9)
-        assert len(seq) == (abs(start - target) if known else 12 + min(target - 1, 13 - target))
+        if known is None:
+            endpoint = 1 if target <= 7 else 13
+            assert seq[:12] == [Command.DOWN if endpoint == 1 else Command.UP] * 12
+            assert len(seq) == 12 + abs(endpoint - target)
+        else:
+            assert seq == [Command.DOWN if target < start else Command.UP] * abs(start - target)
 
 
 def test_unknown_and_partial_execution():
@@ -44,3 +49,21 @@ def test_unknown_and_partial_execution():
     state.power, state.mode = True, Mode.STEADY_WHITE
     state.uncertain_command(Model.PDT015, Command.UP)
     assert state == Estimate(True, Mode.STEADY_WHITE, None, 9)
+
+
+@pytest.mark.parametrize(
+    "mode,white,color,cmd,expected",
+    [
+        (Mode.STEADY_COLOR, 3, 13, Command.UP, (3, 13)),
+        (Mode.STEADY_WHITE, 1, 10, Command.DOWN, (1, 10)),
+        (Mode.STEADY_WHITE, None, 10, Command.UP, (None, 10)),
+        (Mode.STEADY_COLOR, 3, 10, Command.DOWN, (3, 9)),
+        (Mode.FADING_COLOR, 3, 10, Command.DOWN, (3, 10)),
+        (None, 3, 10, Command.DOWN, (None, None)),
+        (None, 1, 10, Command.DOWN, (1, None)),
+    ],
+)
+def test_oem_brightness_estimates(mode, white, color, cmd, expected):
+    state = Estimate(True, mode, white, color)
+    state.apply(Model.PDT015, cmd)
+    assert (state.white, state.color) == expected

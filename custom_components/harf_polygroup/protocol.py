@@ -1,8 +1,11 @@
 """Measured Polygroup OOK waveforms. All pulse durations are in microseconds."""
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class Model(StrEnum):
@@ -158,29 +161,69 @@ def _matches(actual: int, expected: int) -> bool:
     return abs(actual - expected) <= abs(expected) * 0.22
 
 
+def _decode_payload(model: Model, payload: Sequence[int]) -> Command | None:
+    """Validate exactly 32 signed mark/space pairs and the complete command word."""
+    if len(payload) != 64:
+        return None
+    p = PROFILES[model]
+    word = 0
+    for i in range(0, 64, 2):
+        if not _matches(payload[i], p.mark):
+            _LOGGER.debug("RX rejected %s data mark at index %d: %d", model, i, payload[i])
+            return None
+        one = _matches(payload[i + 1], -p.one)
+        if not one and not _matches(payload[i + 1], -p.zero):
+            _LOGGER.debug("RX rejected %s bit space at index %d: %d", model, i + 1, payload[i + 1])
+            return None
+        word = (word << 1) | one
+    code = (word >> 8) & 255
+    if word >> 16 == p.address and (word & 255) == code ^ 255:
+        for command, value in p.commands.items():
+            if code == value:
+                return command
+    _LOGGER.debug("RX rejected %s address, command or complement in %08x", model, word)
+    return None
+
+
 def _decode(frame: list[int]) -> tuple[Model, Command] | None:
+    decoded = None
     for model, p in PROFILES.items():
-        if not (
+        if (
             _matches(frame[0], p.header)
             and _matches(frame[1], -p.header_low)
             and _matches(frame[-1], p.stop)
+            and (command := _decode_payload(model, frame[2:-1])) is not None
         ):
-            continue
-        word = 0
-        for i in range(2, 66, 2):
-            if not _matches(frame[i], p.mark):
-                break
-            one = _matches(frame[i + 1], -p.one)
-            if not one and not _matches(frame[i + 1], -p.zero):
-                break
-            word = (word << 1) | one
-        else:
-            code = (word >> 8) & 255
-            if word >> 16 == p.address and (word & 255) == code ^ 255:
-                for command, value in p.commands.items():
-                    if code == value:
-                        return model, command
-    return None
+            if decoded is not None:
+                _LOGGER.debug("RX rejected ambiguous full frame")
+                return None
+            decoded = model, command
+    return decoded
+
+
+def _idle_space(pulse: int, model: Model) -> bool:
+    """Recognize a terminal space longer than any valid payload space."""
+    p = PROFILES[model]
+    longest = max(p.zero, p.one)
+    return -pulse > longest and not _matches(pulse, -longest)
+
+
+def _decode_delimited(pulses: Sequence[int]) -> tuple[Model, Command] | None:
+    """Decode only the two observed whole-callback shapes with missing headers."""
+    if len(pulses) == 66:
+        model, start = Model.PDT002, 0
+    elif len(pulses) == 67 and _matches(pulses[0], -PROFILES[Model.PDT005].header_low):
+        model, start = Model.PDT005, 1
+    else:
+        return None
+    if not _idle_space(pulses[-1], model) or not _matches(pulses[-2], PROFILES[model].stop):
+        return None
+    command = _decode_payload(model, pulses[start:-2])
+    return (model, command) if command is not None else None
+
+
+# Allow delivery jitter around the longest observed repeat interval (~126 ms).
+_CALLBACK_GAP = 0.19
 
 
 class Decoder:
@@ -192,29 +235,82 @@ class Decoder:
         self.count = 0
         self.last_header = 0
         self.last_callback = float("-inf")
+        self.last_frame_at = float("-inf")
         self.gap = False
         self.preamble_mark = False
+        self.pdt005_preamble = False
 
     def reset(self) -> None:
         self.frame.clear()
         self.last = None
         self.count = 0
+        self.last_header = 0
+        self.last_frame_at = float("-inf")
         self.gap = False
         self.preamble_mark = False
+        self.pdt005_preamble = False
 
-    def feed(self, pulses: Iterable[int], now: float) -> list[tuple[Model, Command]]:
-        if now - self.last_callback > 0.19:
+    def _accept(
+        self,
+        decoded: tuple[Model, Command],
+        now: float,
+        result: list[tuple[Model, Command]],
+        *,
+        header: int | None = None,
+    ) -> None:
+        model, _ = decoded
+        if (
+            decoded != self.last
+            or (model == Model.PDT005 and self.pdt005_preamble)
+            or (
+                header is not None
+                and (
+                    not self.gap
+                    or (
+                        model == Model.PDT002
+                        and header < 13500
+                        and header < self.last_header * 0.89
+                    )
+                )
+            )
+            or (header is None and now - self.last_frame_at > _CALLBACK_GAP)
+            or self.count >= PROFILES[model].oem
+        ):
+            result.append(decoded)
+            self.count = 0
+        self.last = decoded
+        self.last_header = header or 0
+        self.last_frame_at = now
+        self.count += 1
+        self.gap = True
+        self.pdt005_preamble = False
+
+    def feed(self, pulses: Sequence[int], now: float) -> list[tuple[Model, Command]]:
+        if now - self.last_callback > _CALLBACK_GAP:
+            if self.frame:
+                _LOGGER.debug("RX discarded %d partial timings after callback gap", len(self.frame))
             self.reset()
         self.last_callback = now
         result: list[tuple[Model, Command]] = []
-        for pulse in pulses:
+        if len(pulses) == 2 and _matches(pulses[0], 560) and _idle_space(pulses[1], Model.PDT005):
+            # A receiver may deliver the OEM preamble by itself with its own idle suffix.
+            self.frame.clear()
+            self.preamble_mark = False
+            self.pdt005_preamble = True
+            return result
+        decoded_full = False
+        for index, pulse in enumerate(pulses):
             if self.preamble_mark and _matches(pulse, -20682):
                 # The PDT005 leading pair identifies another OEM button press,
                 # even when callback timestamps do not expose the idle interval.
-                self.reset()
+                self.frame.clear()
+                self.preamble_mark = False
+                self.pdt005_preamble = True
                 continue
             self.preamble_mark = _matches(pulse, 560) and len(self.frame) in (0, 66)
             if pulse >= 7000:
+                if self.frame:
+                    _LOGGER.debug("RX discarded %d partial timings at next header", len(self.frame))
                 self.frame = [pulse]
             elif self.frame:
                 self.frame.append(pulse)
@@ -223,23 +319,20 @@ class Decoder:
                     first_header = self.frame[0]
                     self.frame.clear()
                     if decoded:
-                        if (
-                            decoded != self.last
-                            or not self.gap
-                            or (
-                                decoded[0] == Model.PDT002
-                                and first_header < 13500
-                                and first_header < self.last_header * 0.89
-                            )
-                            or self.count >= PROFILES[decoded[0]].oem
-                        ):
-                            result.append(decoded)
-                            self.count = 0
-                        self.last = decoded
-                        self.last_header = first_header
-                        self.count += 1
-                        # Native receivers may strip the idle interval between callbacks.
-                        self.gap = True
+                        decoded_full = True
+                        self._accept(decoded, now, result, header=first_header)
+                    else:
+                        _LOGGER.debug(
+                            "RX rejected candidate header=%d stop=%d", first_header, pulse
+                        )
             elif pulse < 0 and self.last:
-                self.gap = _matches(pulse, -PROFILES[self.last[0]].gap)
+                gap = PROFILES[self.last[0]].gap
+                # Receivers such as ESPHome's RMT append the idle threshold at
+                # callback end. A short final value cannot rule out an OEM gap.
+                self.gap = _matches(pulse, -gap) or (index == len(pulses) - 1 and -pulse < gap)
+        if not decoded_full and (decoded := _decode_delimited(pulses)) is not None:
+            self.frame.clear()
+            # The final idle is a boundary marker. Deduplicate by command, cadence
+            # and OEM framing evidence rather than its reported duration.
+            self._accept(decoded, now, result)
         return result

@@ -2,45 +2,80 @@
   "entity": {
     "button": {
       "automatic": {
-        "default": "mdi:autorenew"
+        "default": "mdi:auto-fix"
       },
       "manual": {
-        "default": "mdi:sync"
+        "default": "mdi:gesture-tap-button"
+      }
+    },
+    "number": {
+      "smart_plug_delay": {
+        "default": "mdi:timer-outline"
       }
     },
     "sensor": {
       "rf_mode": {
-        "default": "mdi:pine-tree"
+        "default": "mdi:lightbulb-question-outline",
+        "state": {
+          "steady_white": "mdi:lightbulb-outline",
+          "fading_white": "mdi:lightbulb-on-outline",
+          "steady_color": "mdi:lightbulb",
+          "fading_color": "mdi:lightbulb-on",
+          "fading_mixed": "mdi:lightbulb-on-50"
+        }
       },
       "rf_white": {
-        "default": "mdi:brightness-6"
+        "default": "mdi:lightbulb-outline"
       },
       "rf_color": {
-        "default": "mdi:brightness-6"
+        "default": "mdi:lightbulb"
       },
       "sync_status": {
-        "default": "mdi:sync"
-      }
-    },
-    "number": {
-      "white_brightness": {
-        "default": "mdi:brightness-6"
-      },
-      "color_brightness": {
-        "default": "mdi:brightness-6"
-      }
-    },
-    "switch": {
-      "enforce_white": {
-        "default": "mdi:brightness-auto"
-      },
-      "enforce_color": {
-        "default": "mdi:brightness-auto"
+        "default": "mdi:help-circle-outline",
+        "state": {
+          "brightness_unknown": "mdi:lightbulb-question-outline",
+          "synchronizing": "mdi:sync",
+          "synchronizing_brightness": "mdi:brightness-auto",
+          "estimated": "mdi:approximately-equal",
+          "restored": "mdi:history",
+          "interrupted": "mdi:sync-alert"
+        }
       }
     },
     "light": {
       "light": {
-        "default": "mdi:pine-tree"
+        "default": "mdi:pine-tree",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "steady_white": "mdi:lightbulb-outline",
+              "fading_white": "mdi:lightbulb-on-outline",
+              "steady_color": "mdi:lightbulb",
+              "fading_color": "mdi:lightbulb-on",
+              "fading_mixed": "mdi:lightbulb-on-50"
+            }
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "rf_power": {
+        "default": "mdi:power",
+        "state": {
+          "off": "mdi:power-off"
+        }
+      },
+      "receiver": {
+        "default": "mdi:access-point",
+        "state": {
+          "off": "mdi:access-point-off"
+        }
+      },
+      "supply_power": {
+        "default": "mdi:power-plug",
+        "state": {
+          "off": "mdi:power-plug-off"
+        }
       }
     }
   }
