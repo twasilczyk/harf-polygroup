@@ -21,6 +21,7 @@ async def async_setup_entry(
 
 class PlugDelay(TreeEntity, NumberEntity):
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
     _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
     _attr_native_min_value = 0
     _attr_native_max_value = 10000

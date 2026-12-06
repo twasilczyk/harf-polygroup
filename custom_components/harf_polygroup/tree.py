@@ -56,6 +56,7 @@ class Tree:
         self.plug_delay_ms: int = entry.data.get("smart_plug_delay", 0)
         self.supply = SUPPLIES[entry.data.get("power_supply", DEFAULT_SUPPLY[self.model])]
         self.plug: Plug | None = None
+        self.isolated_by: Operation | None = None
         self.external_revision = 0
         self.tx_online = False
         self.rx_online: bool | None = None
@@ -96,7 +97,7 @@ class Tree:
             return "interrupted" if self.status_provenance == "interrupted" else "unknown"
         if (
             self.rf.power
-            and (not self.plug or self.plug.on is not False)
+            and (not self.plug or self.plug.on is not False or self.isolated_by is not None)
             and self.model != Model.PDT005
             and self.rf.mode in STEADY
         ):
@@ -206,6 +207,8 @@ class Tree:
             self._outage.cancel()
             self._outage = None
         if not connected:
+            if self.receiver:
+                self.group.receiver_reset(self.receiver)
             self._outage = self.hass.loop.call_later(60, self._lost)
         self.notify()
 
@@ -217,6 +220,19 @@ class Tree:
         self._invalidate_control()
         self.group.external_change()
         self.notify()
+
+    def _receiver_leader(self) -> Tree | None:
+        return next(
+            (
+                tree
+                for tree in self.manager.trees.values()
+                if tree.group is self.group
+                and tree.receiver == self.receiver
+                and tree.rx_online
+                and not tree.closing
+            ),
+            None,
+        )
 
     @callback
     def _receive(self, signal: RadioFrequencyReceivedSignal) -> None:
@@ -232,22 +248,10 @@ class Tree:
             frames,
             len(self._decoder.frame),
         )
-        for model, cmd in frames:
-            if model != self.model:
-                continue
-            leader = next(
-                (
-                    t
-                    for t in self.manager.trees.values()
-                    if t.model == model
-                    and t.receiver == self.receiver
-                    and t.rx_online
-                    and not t.closing
-                ),
-                None,
-            )
-            if leader is self:
-                self.manager.remote(self.receiver, model, cmd)
+        if frames and self._receiver_leader() is self:
+            for press in frames:
+                if press.model == self.model:
+                    self.manager.remote(self.receiver, press)
 
     def _power_changed(self, on: bool | None, elapsed: float | None, internal: bool) -> None:
         _LOGGER.debug(
@@ -261,6 +265,7 @@ class Tree:
             return
         if not internal:
             self.external_revision += 1
+            self.isolated_by = None
             self._invalidate_control()
             self.group.external_change()
             if self.in_flight:
@@ -294,6 +299,7 @@ class Tree:
 
     def override(self, service: str) -> None:
         self.external_revision += 1
+        self.isolated_by = None
         self._invalidate_control()
         self.group.external_change()
         if service == "turn_off" and self.plug and self.plug.on is False:
@@ -303,6 +309,13 @@ class Tree:
     def _invalidate_control(self) -> None:
         self._control_revision += 1
         self.pending_control = None
+
+    def restoration_failed(self) -> None:
+        """Reconcile established light power with the observed supply after isolation."""
+        assert self.plug is not None
+        if self.plug.on is not True:
+            self.desired = self.plug.on
+        self.status_provenance = "interrupted"
 
     @property
     def receptive(self) -> bool:
@@ -724,6 +737,8 @@ class Tree:
             await asyncio.wait((self._brightness_task,))
         async with self.group.lock:
             self._cleanup.close()
+            if self.receiver and self._receiver_leader() is None:
+                self.group.receiver_reset(self.receiver)
             if self._outage:
                 self._outage.cancel()
             await self._store.async_save(self.snapshot())

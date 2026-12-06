@@ -222,81 +222,119 @@ def _decode_delimited(pulses: Sequence[int]) -> tuple[Model, Command] | None:
     return (model, command) if command is not None else None
 
 
-# Allow delivery jitter around the longest observed repeat interval (~126 ms).
-_CALLBACK_GAP = 0.19
+_PARTIAL_TIMEOUT = 0.19
+_DELIVERY_JITTER = 0.040
+
+
+def repeat_slots(model: Model) -> int:
+    """Number of decodable frames in one OEM press."""
+    return PROFILES[model].oem - (model == Model.PDT005)  # The final PDT005 frame is incomplete.
+
+
+def repeat_period(model: Model) -> float:
+    p = PROFILES[model]
+    # A command and its complement always contribute eight ones.
+    ones = p.address.bit_count() + 8
+    return (
+        p.header + p.header_low + 32 * p.mark + ones * p.one + (32 - ones) * p.zero + p.stop + p.gap
+    ) / 1e6
+
+
+def repeat_offset(elapsed: float, period: float) -> int | None:
+    """Recognize an approximate cadence slot despite callback delivery skew."""
+    slot = round(elapsed / period)
+    return slot if abs(elapsed - slot * period) <= _DELIVERY_JITTER else None
+
+
+@dataclass(frozen=True)
+class Press:
+    model: Model
+    command: Command
+    first_at: float
+    # A preamble, shortened header or real non-repeat gap locates the start.
+    marked: bool = False
 
 
 class Decoder:
-    """Assemble complete frames and collapse only contiguous repeat trains."""
+    """Assemble complete frames independently of OEM repeat-train tracking."""
 
     def __init__(self) -> None:
         self.frame: list[int] = []
-        self.last: tuple[Model, Command] | None = None
-        self.count = 0
-        self.last_header = 0
-        self.last_callback = float("-inf")
-        self.last_frame_at = float("-inf")
-        self.gap = False
-        self.preamble_mark = False
-        self.pdt005_preamble = False
+        self.reset()
 
     def reset(self) -> None:
         self.frame.clear()
-        self.last = None
+        self.last: tuple[Model, Command] | None = None
         self.count = 0
-        self.last_header = 0
+        self.first_frame_at = float("-inf")
+        self.last_callback = float("-inf")
         self.last_frame_at = float("-inf")
-        self.gap = False
+        self.new_gap = False
         self.preamble_mark = False
-        self.pdt005_preamble = False
+        self.pdt005_preamble: float | None = None
 
     def _accept(
         self,
         decoded: tuple[Model, Command],
         now: float,
-        result: list[tuple[Model, Command]],
+        result: list[Press],
         *,
         header: int | None = None,
     ) -> None:
-        model, _ = decoded
+        model, command = decoded
+        period = repeat_period(model)
+        slots = repeat_slots(model)
+        preamble = self.pdt005_preamble if model == Model.PDT005 else None
+        if preamble is not None and now - preamble > slots * period + _DELIVERY_JITTER:
+            preamble = None
+        marked = (
+            preamble is not None
+            or self.new_gap
+            or (model == Model.PDT002 and header is not None and header < 13500)
+        )
+        elapsed = now - self.last_frame_at
+        span = now - self.first_frame_at
+        repeat = elapsed <= period + _DELIVERY_JITTER
+        if decoded == self.last and not repeat:
+            # A gap can span missing slots. Use both observations because the
+            # previous callback may itself have been delayed.
+            repeat = (
+                repeat_offset(elapsed, period) is not None
+                or repeat_offset(span, period) is not None
+            )
         if (
             decoded != self.last
-            or (model == Model.PDT005 and self.pdt005_preamble)
-            or (
-                header is not None
-                and (
-                    not self.gap
-                    or (
-                        model == Model.PDT002
-                        and header < 13500
-                        and header < self.last_header * 0.89
-                    )
-                )
-            )
-            or (header is None and now - self.last_frame_at > _CALLBACK_GAP)
-            or self.count >= PROFILES[model].oem
+            or marked
+            or not repeat
+            or self.count >= slots
+            or span > (slots - 1) * period + _DELIVERY_JITTER
         ):
-            result.append(decoded)
+            # A separately delivered preamble arrives about a frame before
+            # the first complete callback, even when that first frame is lost.
+            self.first_frame_at = min(now, preamble + period) if preamble is not None else now
+            result.append(Press(model, command, self.first_frame_at, marked))
             self.count = 0
-        self.last = decoded
-        self.last_header = header or 0
-        self.last_frame_at = now
+        # Keep actual frame count separate. A delayed frame and its successor
+        # can arrive close together and occupy the same inferred timing slot.
         self.count += 1
-        self.gap = True
-        self.pdt005_preamble = False
+        self.last = decoded
+        self.last_frame_at = now
+        self.new_gap = False
+        self.pdt005_preamble = None
 
-    def feed(self, pulses: Sequence[int], now: float) -> list[tuple[Model, Command]]:
-        if now - self.last_callback > _CALLBACK_GAP:
+    def feed(self, pulses: Sequence[int], now: float) -> list[Press]:
+        if now - self.last_callback > _PARTIAL_TIMEOUT:
             if self.frame:
                 _LOGGER.debug("RX discarded %d partial timings after callback gap", len(self.frame))
-            self.reset()
+            self.frame.clear()
+            self.preamble_mark = False
         self.last_callback = now
-        result: list[tuple[Model, Command]] = []
+        result: list[Press] = []
         if len(pulses) == 2 and _matches(pulses[0], 560) and _idle_space(pulses[1], Model.PDT005):
             # A receiver may deliver the OEM preamble by itself with its own idle suffix.
             self.frame.clear()
             self.preamble_mark = False
-            self.pdt005_preamble = True
+            self.pdt005_preamble = now
             return result
         decoded_full = False
         for index, pulse in enumerate(pulses):
@@ -305,7 +343,7 @@ class Decoder:
                 # even when callback timestamps do not expose the idle interval.
                 self.frame.clear()
                 self.preamble_mark = False
-                self.pdt005_preamble = True
+                self.pdt005_preamble = now
                 continue
             self.preamble_mark = _matches(pulse, 560) and len(self.frame) in (0, 66)
             if pulse >= 7000:
@@ -327,9 +365,9 @@ class Decoder:
                         )
             elif pulse < 0 and self.last:
                 gap = PROFILES[self.last[0]].gap
-                # Receivers such as ESPHome's RMT append the idle threshold at
-                # callback end. A short final value cannot rule out an OEM gap.
-                self.gap = _matches(pulse, -gap) or (index == len(pulses) - 1 and -pulse < gap)
+                # A callback's trailing idle marker is not an on-air gap.
+                if index < len(pulses) - 1 and -pulse > gap:
+                    self.new_gap = not _matches(pulse, -gap)
         if not decoded_full and (decoded := _decode_delimited(pulses)) is not None:
             self.frame.clear()
             # The final idle is a boundary marker. Deduplicate by command, cadence

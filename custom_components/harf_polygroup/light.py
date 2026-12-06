@@ -77,7 +77,9 @@ class TreeLight(TreeEntity, LightEntity):
             and self.tree.rf.power
             and self.tree.rf.mode == mode
             and mode in STEADY
-            and (not self.tree.plug or self.tree.plug.on is True)
+            and (
+                not self.tree.plug or self.tree.plug.on is True or self.tree.isolated_by is not None
+            )
         ):
             return ColorMode.BRIGHTNESS
         return ColorMode.ONOFF

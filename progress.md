@@ -1,5 +1,16 @@
 # Polygroup Trees build progress
 
+## Production hardening and v0.1.0 readiness
+
+1. Separate partial frame expiry from repeat-train recognition and correlate shared observations across receivers.
+2. Reconcile failed sibling restoration and keep eligible brightness controls visible during temporary isolation.
+3. Audit interruption, persisted timing evidence, missing hardware bindings and HA entity conventions.
+4. Verify the supported HA baseline, local tests and validators, then document release steps and remaining RF ambiguity.
+
+Complete. RX replay covers dropped, corrupt, delayed and batched callbacks, asymmetric reception, and decoder reset during a press. Sibling isolation preserves applicable dimming controls, and failed restoration reconciles supply and intent independently. Deleted hardware UUIDs are reported in Repairs. The persistence audit confirmed the existing safe-off evidence and relay-delay configuration checks.
+
+HA 2026.12.0 passed 417 tests, including 53 additional cases. Ruff lint and formatting, basedpyright, translation parity and whitespace checks passed. Hassfest reported zero invalid integrations and two existing brand image size warnings. The reference HACS run failed only on missing GitHub topics. The manifest now declares the Lighting category. Add the GitHub topics manually and rerun the hosted check before publishing v0.1.0.
+
 ## Power and effect control reporting
 
 1. Trace HA control requests, RF accounting, brightness preemption and restore boundaries.

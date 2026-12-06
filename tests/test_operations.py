@@ -6,7 +6,14 @@ from homeassistant.components.radio_frequency import DATA_COMPONENT, RadioFreque
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.harf_polygroup.native import receivers
-from custom_components.harf_polygroup.protocol import Command, Mode, Model, encode
+from custom_components.harf_polygroup.protocol import (
+    Command,
+    Mode,
+    Model,
+    encode,
+    repeat_period,
+    repeat_slots,
+)
 from custom_components.harf_polygroup.state import Estimate
 
 
@@ -125,6 +132,122 @@ async def test_captured_shared_address_press_across_receiver_subscriptions(
     assert target.rf.mode == Mode.FADING_WHITE
     assert sibling.rf.mode == Mode.STEADY_WHITE and not sibling.desired
     assert not radios[0].commands
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        (range(6), range(6)),
+        (range(6), range(2, 6)),
+        (range(2, 6), range(6)),
+        ((0, 3), (2, 4, 5)),
+        ((2, 4, 5), (0, 3)),
+        None,
+    ],
+)
+async def test_asymmetric_rx_does_not_double_apply_a_brightness_press(
+    hass, rig, radios, captured_frames, heard
+):
+    create, manager, _ = rig
+    model = Model.PDT002
+    first = radios[1]
+    second = first
+    if heard is not None:
+        second = type(first)()
+        second._attr_unique_id = "other_rx"
+        await hass.data[DATA_COMPONENT].async_add_entities([second])
+    else:
+        heard = ((0, 2, 5), ())
+    target = await create(model, plug="one", receiver=first)
+    sibling = await create(model, plug="two", receiver=second)
+    target.rf = Estimate(True, Mode.STEADY_WHITE, 8, 11)
+    sibling.rf = Estimate(True, Mode.STEADY_WHITE, 6, 4)
+    hass.states.async_set("switch.two", "off")
+    await hass.async_block_till_done()
+    start = manager.clock.now() + 2
+    revision = target.group.revision
+    period = repeat_period(model)
+    offsets = (
+        (0.004, 0.009, 0.018, 0.012, 0.007, 0.017),
+        (0.032, 0.035, 0.033, 0.039, 0.041, 0.025),
+    )
+    deliveries = [
+        (start + slot * period + offsets[rx_idx][slot], receiver)
+        for rx_idx, (receiver, slots) in enumerate(zip((first, second), heard, strict=True))
+        for slot in slots
+    ]
+    for at, receiver in sorted(deliveries):
+        manager.clock.time = at
+        receiver.emit(RadioFrequencyReceivedSignal(list(captured_frames[model])))
+        assert target.group.revision == revision + 1
+        assert target.rf == Estimate(True, Mode.STEADY_WHITE, 7, 11)
+    assert sibling.rf.white == 6
+    assert not radios[0].commands
+
+
+async def test_rx_reconnect_and_explicit_new_press_across_receivers(hass, rig, radios):
+    create, manager, _ = rig
+    model = Model.PDT002
+    first = radios[1]
+    second = type(first)()
+    second._attr_unique_id = "other_rx"
+    await hass.data[DATA_COMPONENT].async_add_entities([second])
+    target = await create(model, plug="target", receiver=first)
+    await create(model, plug="sibling", receiver=second)
+    hass.states.async_set("switch.sibling", "off")
+    await hass.async_block_till_done()
+    start = manager.clock.time + 2
+    target.rf = Estimate(True, Mode.STEADY_WHITE, 8, 11)
+    revision = target.group.revision
+    period = repeat_period(model)
+
+    def emit(receiver, cmd, slot, *, marked=False):
+        manager.clock.time = start + slot * period
+        frame = list(encode(model, cmd).pulses[:67])
+        if marked:
+            frame[0] = 12400
+        receiver.emit(RadioFrequencyReceivedSignal([*frame, -10000]))
+
+    emit(first, Command.NEXT, 0, marked=True)
+    emit(second, Command.NEXT, 2)
+    second._attr_available = False
+    second.async_write_ha_state()
+    await hass.async_block_till_done()
+    second._attr_available = True
+    second.async_write_ha_state()
+    await hass.async_block_till_done()
+    emit(second, Command.NEXT, 3)
+    assert target.group.revision == revision + 1 and target.rf.mode == Mode.FADING_WHITE
+    emit(second, Command.NEXT, repeat_slots(model) - 0.4, marked=True)
+    emit(first, Command.NEXT, repeat_slots(model) - 0.3, marked=True)
+    assert target.group.revision == revision + 2 and target.rf.mode == Mode.STEADY_COLOR
+    # Another receiver observes a different command within the timing window.
+    emit(first, Command.DOWN, repeat_slots(model) + 1)
+    assert target.group.revision == revision + 3
+    assert (target.rf.white, target.rf.color) == (8, 10)
+
+
+async def test_batched_framed_presses_correlate_individually(hass, rig, radios):
+    create, manager, _ = rig
+    model = Model.PDT002
+    first = radios[1]
+    second = type(first)()
+    second._attr_unique_id = "other_rx"
+    await hass.data[DATA_COMPONENT].async_add_entities([second])
+    target = await create(model, plug="target", receiver=first)
+    await create(model, plug="sibling", receiver=second)
+    hass.states.async_set("switch.sibling", "off")
+    await hass.async_block_till_done()
+    manager.clock.time += 2
+    target.rf = Estimate(True, Mode.STEADY_WHITE, 8, 11)
+    revision = target.group.revision
+    frame = [12400, *encode(model, Command.NEXT).pulses[1:67]]
+    for receiver in (first, second):
+        # Both provider callbacks contain two explicit OEM starts.
+        receiver.emit(RadioFrequencyReceivedSignal(frame * 2))
+        manager.clock.time += 0.02
+        assert target.group.revision == revision + 2
+        assert target.rf.mode == Mode.STEADY_COLOR
 
 
 async def test_unavailable_and_external_off_sibling(rig, radios, hass):

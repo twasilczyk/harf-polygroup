@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
-from .config import conflict
+from .config import check_bindings, conflict
 from .native import DOMAIN, listen, receivers, transmitters
 from .profiles import DEFAULT_SUPPLY, SUPPLIES
 from .protocol import Decoder, Model
@@ -86,6 +86,7 @@ class PolygroupFlow(ConfigFlow, domain=DOMAIN):
                 if problem := conflict(self.hass, candidate, entry.entry_id):
                     errors["base"] = problem
                 elif not errors:
+                    check_bindings(self.hass, entry, candidate)
                     return self.async_update_reload_and_abort(
                         entry, data=candidate, reload_even_if_entry_is_unchanged=False
                     )
@@ -200,7 +201,7 @@ class PolygroupFlow(ConfigFlow, domain=DOMAIN):
                     len(decoder.frame),
                 )
                 if frames:
-                    future.set_result(frames[0][0])
+                    future.set_result(frames[0].model)
 
         @callback
         def connection(connected: bool) -> None:

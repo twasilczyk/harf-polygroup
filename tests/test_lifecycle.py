@@ -20,6 +20,7 @@ from homeassistant.data_entry_flow import EVENT_DATA_ENTRY_FLOW_PROGRESSED, Flow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -81,6 +82,13 @@ async def test_inventory_passive_reload_and_reconfigure(hass, hass_storage, radi
     dimming = {"rf_white", "rf_color"}
     assert initial.keys() == (expected | (dimming if model != Model.PDT005 else set()))
     assert hass.states.get(initial["light"]).attributes["friendly_name"] == "Christmas tree"
+    delay = initial["smart_plug_delay"]
+    delay_record = registry.async_get(delay)
+    assert delay_record.translation_key == "smart_plug_delay"
+    assert delay_record.entity_category == "config"
+    assert delay_record.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(delay) is None
+    registry.async_update_entity(delay, disabled_by=None)
     tree = entry.runtime_data
     tree.effect = Mode.FADING_COLOR
     tree.rf = Estimate(True, Mode.STEADY_WHITE, 2, 4)
@@ -92,10 +100,7 @@ async def test_inventory_passive_reload_and_reconfigure(hass, hass_storage, radi
     assert entities() == initial
     if model != Model.PDT005:
         assert all(hass.states.is_state(initial[key], "unknown") for key in dimming)
-    delay = initial["smart_plug_delay"]
-    delay_record = registry.async_get(delay)
-    assert delay_record.translation_key == "smart_plug_delay"
-    assert delay_record.entity_category == "config" and not delay_record.disabled_by
+    assert registry.async_get(delay).disabled_by is None
     state = hass.states.get(delay)
     assert float(state.state) == 0
     assert {
@@ -193,7 +198,10 @@ async def test_inventory_passive_reload_and_reconfigure(hass, hass_storage, radi
     )
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
-    assert float(hass.states.get(entities()["smart_plug_delay"]).state) == 0
+    # HA restores the user's enabled setting when the same unique ID returns.
+    assert entities()["smart_plug_delay"] == delay
+    assert registry.async_get(delay).disabled_by is None
+    assert float(hass.states.get(delay).state) == 0
     assert not tx.commands and hass.states.is_state(plug.entity_id, "off")
     await hass.config_entries.async_remove(entry.entry_id)
     assert await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_load() is None
@@ -588,6 +596,97 @@ async def test_rx_outage_partial_frame_and_rename(rig, radios, hass):
     tree._outage.cancel()
     tree._lost()
     assert tree.rf == Estimate() and tree.desired and tree.tx_online
+
+
+@pytest.mark.parametrize("status", ["missing", "offline", "disabled"])
+async def test_transmitter_setup_distinguishes_missing_binding(hass, radios, status):
+    registry = er.async_get(hass)
+    binding = registry.async_get_or_create("radio_frequency", "test", "old_tx")
+    entry = MockConfigEntry(domain=DOMAIN, data={"model": Model.PDT015, "transmitter": binding.id})
+    entry.add_to_hass(hass)
+    if status == "missing":
+        registry.async_remove(binding.entity_id)
+        replacement = registry.async_get_or_create(
+            "radio_frequency",
+            "test",
+            "different_tx",
+            suggested_object_id=binding.entity_id.split(".", 1)[1],
+        )
+        assert replacement.entity_id == binding.entity_id and replacement.id != binding.id
+    elif status == "disabled":
+        registry.async_update_entity(binding.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    issues = ir.async_get(hass)
+    issue_id = f"missing_transmitter_{entry.entry_id}"
+    if status == "missing":
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert issues.async_get_issue(DOMAIN, issue_id).translation_key == "missing_transmitter"
+        assert entry.data["transmitter"] == binding.id
+        flow = hass.config_entries.flow
+        result = await flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        result = await flow.async_configure(result["flow_id"], {"transmitter": radios[0].entity_id})
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.state is ConfigEntryState.LOADED
+        assert issues.async_get_issue(DOMAIN, issue_id) is None
+    else:
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert issues.async_get_issue(DOMAIN, issue_id) is None
+    assert not radios[0].commands
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+@pytest.mark.parametrize("remove", ["receiver", "smart_plug"])
+async def test_deleted_optional_binding_while_loaded_raises_repair(hass, radios, remove):
+    registry = er.async_get(hass)
+    tx, rx = radios
+    plug = registry.async_get_or_create("switch", "test", "old_plug")
+    hass.states.async_set(plug.entity_id, "on")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "model": Model.PDT015,
+            "transmitter": registry.async_get(tx.entity_id).id,
+            "receiver": registry.async_get(rx.entity_id).id,
+            "smart_plug": plug.id,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    tree = entry.runtime_data
+    tree.desired = True
+    tree.rf = Estimate(True, Mode.STEADY_WHITE, 6, 9)
+    tree.notify()
+    issues = ir.async_get(hass)
+    issue_id = f"missing_{remove}_{entry.entry_id}"
+    entity_id = rx.entity_id if remove == "receiver" else plug.entity_id
+    hass.states.async_set(entity_id, "unavailable")
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
+    registry.async_remove(entity_id)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, issue_id).translation_key == f"missing_{remove}"
+    assert entry.state is ConfigEntryState.LOADED
+    light = registry.async_get_entity_id("light", DOMAIN, f"{entry.entry_id}_light")
+    if remove == "receiver":
+        assert tree.rx_online is False
+        assert hass.states.is_state(light, "on")
+        with patch.object(tree.clock, "until", autospec=True):
+            await hass.services.async_call(
+                "light", "turn_on", {"entity_id": light, "effect": Mode.FADING_WHITE}, blocking=True
+            )
+        assert len(tx.commands) == 1
+    else:
+        assert hass.states.is_state(light, "unavailable")
+        with pytest.raises(HomeAssistantError) as exc:
+            await tree.operate("off")
+        assert exc.value.translation_key == "plug_unavailable"
+        assert not tx.commands
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
 
 
 @pytest.mark.parametrize("white,color", [(3, 7), (None, 7), (3, None)])

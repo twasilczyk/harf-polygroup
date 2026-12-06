@@ -147,6 +147,20 @@
       }
     }
   },
+  "issues": {
+    "missing_transmitter": {
+      "title": "RF transmitter removed for {tree}",
+      "description": "Home Assistant no longer has the configured transmitter. Open Polygroup Trees under Settings → Devices & services and choose Reconfigure to select a compatible transmitter."
+    },
+    "missing_receiver": {
+      "title": "RF receiver removed for {tree}",
+      "description": "Original remote tracking is unavailable because the configured receiver was removed. Open Polygroup Trees under Settings → Devices & services and choose Reconfigure to select a receiver or clear the optional receiver field."
+    },
+    "missing_smart_plug": {
+      "title": "Smart plug removed for {tree}",
+      "description": "Power control and shared-address isolation require the configured switch. Open Polygroup Trees under Settings → Devices & services and choose Reconfigure to select the switch that powers this tree."
+    }
+  },
   "exceptions": {
     "duplicate_plug": {
       "message": "This smart plug already controls another configured tree. Select a different switch."
@@ -157,8 +171,8 @@
     "transmitter_unusable": {
       "message": "Select an available OOK transmitter supporting this tree's frequency."
     },
-    "receiver_unusable": {
-      "message": "Select an available OOK receiver or clear the receiver field."
+    "transmitter_missing": {
+      "message": "The configured transmitter was removed. Reconfigure this tree to select a compatible transmitter."
     },
     "plug_unavailable": {
       "message": "Check that the selected switch exists and reports on or off."
@@ -173,7 +187,7 @@
       "message": "Check that each tree sharing this RF address is loaded and its power switch is available."
     },
     "restore_failed": {
-      "message": "A temporarily isolated tree could not be powered back on. Check its switch."
+      "message": "Restoring a temporarily isolated tree failed. Check its supply power diagnostic and switch."
     },
     "interrupted": {
       "message": "Another operation or an external change interrupted the tree command. Check the tree before retrying."

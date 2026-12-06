@@ -1,3 +1,3 @@
 pytest-homeassistant[radio-frequency]==2026.12.0
-ruff
-basedpyright
+ruff==0.17.6
+basedpyright==1.40.2

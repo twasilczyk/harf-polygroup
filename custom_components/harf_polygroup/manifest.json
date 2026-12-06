@@ -1,6 +1,7 @@
 {
   "domain": "harf_polygroup",
   "name": "Polygroup Trees",
+  "categories": ["lighting"],
   "codeowners": [
     "@twasilczyk"
   ],

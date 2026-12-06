@@ -1,5 +1,7 @@
 # Implement Polygroup Trees Home Assistant integration
 
+This is the original implementation brief. See the [README](../README.md) for current installation and behavior.
+
 Build a production-quality HA custom integration from scratch in the current workspace. Do not extend the experimental characterization implementation.
 
 ## 1. Project identity and references

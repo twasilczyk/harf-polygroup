@@ -1,6 +1,6 @@
 # Polygroup Trees for Home Assistant
 
-<img src="custom_components/harf_polygroup/brand/logo.png" width="320" alt="Polygroup Trees">
+<img src="custom_components/harf_polygroup/brand/icon.png" width="128" alt="Polygroup Trees icon">
 
 Control one Christmas tree per configuration entry using a native Home Assistant RF transmitter. The primary light shows the requested power and effect. An optional receiver tracks original remote commands, and a dedicated smart plug enables automatic synchronization and independent control of trees that share an RF address.
 
@@ -32,11 +32,15 @@ Compatibility is limited to these three characterized combinations. Use a transm
 
 Use **Reconfigure** to change the radios, smart plug, and power supply on one screen. The power supply selection is ignored when no smart plug is selected. Device identity and the IDs of retained entities follow the physical tree's config entry. A registry rename of the same hardware keeps its binding.
 
-If a smart plug reports before its relay changes, enter **Additional smart plug delay** on the tree device's **Configuration** card. The delay defaults to 0 ms and accepts values up to 10,000 ms in 100 ms steps. Changes take effect after any active operation for that RF address, including sibling restoration. Reconfiguring the same plug keeps its value. Replacing or removing the plug resets it to 0 ms.
+If a configured entity is deleted, **Settings → Repairs** identifies the missing binding. Use **Reconfigure** to select its replacement. A missing transmitter can prevent the tree from loading, a missing receiver stops remote tracking, and a missing switch prevents safe plug control or shared-address isolation. Temporary provider outages can recover with the same binding.
+
+If a smart plug reports before its relay changes, enable **Additional smart plug delay** in Home Assistant's entity settings. The number is disabled by default and appears on the tree device's **Configuration** card once enabled. The delay defaults to 0 ms and accepts values up to 10,000 ms in 100 ms steps. Changes take effect after any active operation for that RF address, including sibling restoration. Reconfiguring the same plug keeps its value. Replacing or removing the plug resets it to 0 ms.
+
+The delay gives the relay more time from each reported transition. An optimistic switch report can still be wrong. The integration relies on the provider's reported state and has no independent relay feedback.
 
 ## Daily use
 
-The light supports five effects in receiver order: **Steady white**, **Fading white**, **Steady color**, **Fading color** and **Fading mixed**. Turning on resumes the last requested effect. With a plug, turning off disconnects AC even if the remote already switched the lights off. Without a plug, the integration sends the shortest sequence it can plan from the estimated RF state. An unknown toggle or cycle position can require synchronization.
+The light supports five effects in receiver order: **Steady white**, **Fading white**, **Steady color**, **Fading color** and **Fading mixed**. Turning on without selecting an effect uses the pending selection or last established effect. With a plug, turning off disconnects AC even if the remote already switched the lights off. Without a plug, the integration sends the shortest sequence it can plan from the estimated RF state. An unknown toggle or cycle position can require synchronization.
 
 The light shows one toggle when its power state is known and separate on/off controls when the estimate is unknown. A smart plug can go off and back on immediately when the receiver was known to be RF on. If turning on relies on an AC reset, the integration waits for the remaining reset time. RF commands still observe the supply's startup time and the receiver's command spacing.
 
@@ -59,25 +63,29 @@ On upgrade, HA removes the former brightness switches, configuration numbers and
 
 ## Shared addresses and external control
 
-During an RF sequence, the integration temporarily turns off powered siblings, waits for each supply to discharge, and restores power after the last burst has safely finished and each minimum reset time has elapsed. Their primary lights retain their desired state during isolation. Already-off plugs stay off. A powered sibling whose lights were logically off stays unplugged, because a complete AC reset would light it up again. A powered, logically on sibling normally resumes its remembered mode after AC restoration. Every configured sibling must be loaded and its switch must have a known state before RF can be sent.
+During an RF sequence, the integration temporarily turns off powered siblings, waits for each supply to discharge, and restores power after the last burst has safely finished and each minimum reset time has elapsed. During isolation, their primary lights retain intended power, effect and any applicable brightness control. The supply diagnostic reports the temporary OFF state. Already-off plugs stay off. A powered sibling whose lights were logically off stays unplugged, because a complete AC reset would light it up again. Every configured sibling must be loaded and its switch must have a known state before RF can be sent.
+
+If a sibling fails to restore, its status becomes **Interrupted** and its light reconciles with the observed supply. Valid receiver memory can remain known while the supply is off. Check the switch and use an explicit light request to recover. The integration still attempts to restore other safely isolated siblings, and any valid result from the primary RF operation is retained.
 
 An observed external switch change takes precedence. A remote press or competing plug operation can interrupt a sequence at a command boundary. A remote OFF command leaves the plug powered. External AC restoration accepts the receiver's own reset behavior. Short or unobserved interruptions can leave its power or mode uncertain.
 
 ## Reading the diagnostics
 
-**Synchronization status** reports **Unknown** when RF power or the active mode is unknown. **Synchronizing** means a power or mode synchronization is in progress. In a known steady effect on a dimmable model, **Brightness unknown** identifies missing brightness information for that effect. An explicit brightness adjustment then shows **Synchronizing brightness** until it reaches the requested level. The light stays interactive throughout brightness recovery. **Estimated** means HA has the required information for the current state. The tree sends no acknowledgment. **Interrupted** indicates an operation failed, and **Restored** identifies a retained estimate backed by continuous supply-off evidence. A switch can confirm supply power is off while internal RF state is still unknown.
+**Synchronization status** reports **Unknown** when RF power or the active mode is unknown. **Synchronizing** means a power or mode synchronization is in progress. In a known steady effect on a dimmable model, **Brightness unknown** identifies missing brightness information for that effect. An explicit brightness adjustment then shows **Synchronizing brightness** until it reaches the requested level. The light stays interactive throughout brightness recovery. **Estimated** means HA has an estimate for the current state. **Interrupted** indicates an operation failed, and **Restored** identifies a retained estimate backed by continuous supply-off evidence. A switch can confirm supply power is off while internal RF state is still unknown.
 
 **RF power**, **RF mode** and the two model-dependent brightness values are estimates of receiver state and memory. RF mode can retain the last active mode while RF is off. **Supply power** reports the switch separately. **RF receiver** shows the optional radio connection. A continuous receiver outage of 60 seconds clears current RF estimates while retaining desired state and plug observations. Transmission remains possible where the operation can be planned safely.
 
-The trees provide no acknowledgment. A remote observation can reach several powered trees, and delayed echoes can look like original presses. An identical remote press overlapping a local burst or its echo window is indistinguishable from an echo. Native RF completion uses estimated encoded airtime plus a frame-period margin after submission returns. Unusually delayed provider execution, missed commands and unobserved external actions can cause drift.
+Neither a received remote frame nor a successful RF submission acknowledges what a physical tree did. Native RF completion uses estimated encoded airtime plus a frame-period margin after submission returns. Missed commands, unobserved remote presses and unusually delayed provider execution can cause estimates to drift. An identical remote press overlapping a local burst or its echo window can be indistinguishable from an echo.
 
-Restart and reload restore desired power and effect passively. HA saves the two RF brightness estimates independently, including unknown values. RF diagnostics start unknown across an unobserved interruption. During a reload within the same HA session, receiver memory can be retained if the same switch stayed continuously off and the supply had already discharged. Synchronization status labels this state **Restored**. Synchronization establishes power and mode. Explicit dimming can recover unknown brightness.
+Restart and reload restore established power and effect passively. HA saves the two RF brightness estimates independently, including unknown values. RF diagnostics start unknown across an unobserved interruption. During a reload within the same HA session, receiver memory can be retained if the same switch stayed continuously off, the supply had already discharged, and the supply profile and relay delay still match. Synchronization establishes power and mode. Explicit dimming can recover unknown brightness.
 
 A newly configured tree starts with unknown RF state and assumed-state light controls, even if HA already knows that its smart plug is off. The supply power diagnostic reports the plug independently.
 
 ## Capturing receiver or learning problems
 
-Polygroup accepts full waveforms and receiver-delimited callbacks matching the captured PDT002 and PDT005 frame shapes. Some receivers omit the long header pulses. The decoder still requires the full timed payload, a valid stop pulse, and a receiver idle suffix. It collapses repeats using command identity, OEM frame counts, callback cadence and available framing markers. Identical presses with no visible boundary or pause can be indistinguishable from repeats if callbacks are missing.
+Polygroup accepts full waveforms and receiver-delimited callbacks matching the captured PDT002 and PDT005 frame shapes. Some receivers omit the long header pulses. Decoding those callbacks still requires the full timed payload, a valid stop pulse, and an idle suffix. The integration uses the expected frame count and cadence to bridge missing or corrupted repeats and correlate late observations across receivers.
+
+When receivers miss different frames, omit the header, or deliver callbacks with substantial delay, two identical presses can look like one repeat train. Polygroup treats a plausible repeat as part of the train unless it sees evidence of a new press. Heavy losses or delivery delays can still hide a press or make a surviving repeat look like a new one. Check the physical tree and synchronize if the estimates drift.
 
 Enable the integration's debug logger in Home Assistant:
 
@@ -94,7 +102,7 @@ logger:
 
 ## Measurements and development
 
-The [RF characterization](docs/protocol-characterization.md) and [power characterization](docs/power-characterization.md) describe the tested equipment, measured limits and selected timings. The integration test suite uses HA 2026.12.0, mocked native radios and switches, and controlled time.
+The [RF characterization](docs/protocol-characterization.md) and [power characterization](docs/power-characterization.md) describe the tested equipment, measured limits and selected timings. The integration test suite uses HA 2026.12.0, mocked native radios and switches, and controlled time. The [original build prompt](docs/build-prompt.md) and [development log](progress.md) record the design history.
 
 With Python 3.14 and a virtual environment active, run:
 

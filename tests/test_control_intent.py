@@ -5,6 +5,7 @@ from itertools import groupby
 from unittest.mock import patch
 
 import pytest
+from homeassistant.components.radio_frequency import RadioFrequencyReceivedSignal
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -14,7 +15,15 @@ from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.harf_polygroup.native import DOMAIN, error
-from custom_components.harf_polygroup.protocol import Command, Mode, Model, encode
+from custom_components.harf_polygroup.protocol import (
+    Command,
+    Mode,
+    Model,
+    Press,
+    encode,
+    repeat_period,
+    repeat_slots,
+)
 from custom_components.harf_polygroup.state import Estimate
 
 
@@ -387,7 +396,7 @@ async def test_external_override_reconciles_active_and_queued_intent(hass, contr
                     await queued.wait()
                 assert published(hass, ids) == ("on", Mode.FADING_COLOR, "on", Mode.STEADY_WHITE)
                 if override == "remote":
-                    manager.remote("OEM", tree.model, Command.MIXED)
+                    manager.remote("OEM", Press(tree.model, Command.MIXED, manager.clock.now()))
                 else:
                     hass.states.async_set("switch.plug", "off")
                 await asyncio.sleep(0)
@@ -552,3 +561,360 @@ async def test_unfinished_control_is_cleared_after_joining_rf(hass, control, lif
         saved = await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_load()
         assert saved["power"] is True and saved["mode"] == Mode.STEADY_WHITE
         assert "pending_control" not in saved and entry.runtime_data.pending_control is None
+
+
+@pytest.mark.parametrize(
+    "mode,brightness,interrupt",
+    [
+        (Mode.STEADY_WHITE, 3, None),
+        (Mode.STEADY_WHITE, None, None),
+        (Mode.FADING_WHITE, 3, None),
+        (Mode.STEADY_WHITE, 3, "external"),
+        (Mode.STEADY_WHITE, 3, "cancel"),
+        (Mode.STEADY_WHITE, 3, "unload"),
+        (Mode.STEADY_WHITE, 3, "brightness"),
+    ],
+)
+async def test_isolated_sibling_preserves_eligible_brightness_and_status(
+    hass, control, mode, brightness, interrupt
+):
+    load, tx, _, transitions = control
+    entry, target = await load(Model.PDT015, "target")
+    other, sibling = await load(Model.PDT015, "sibling")
+    tree = establish(entry, True, Mode.STEADY_WHITE)
+    isolated = establish(other, True, mode)
+    isolated.rf.white = brightness
+    isolated.notify()
+    entered, release, notified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original = tx.async_send_command
+
+    async def send(command):
+        await original(command)
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+
+    original_prioritize = tree.group.prioritize_power
+    original_close = tree.begin_close
+
+    def prioritize():
+        original_prioritize()
+        notified.set()
+
+    def begin_close():
+        original_close()
+        notified.set()
+
+    def check_light(expected, *, supply):
+        light = hass.states.get(sibling["light"])
+        dimmable = mode == Mode.STEADY_WHITE
+        color_mode = "brightness" if dimmable else "onoff"
+        assert light.state == "on" and light.attributes.get("effect") == mode
+        assert light.attributes["supported_color_modes"] == [color_mode]
+        assert light.attributes["color_mode"] == color_mode
+        assert light.attributes.get("brightness") == expected
+        assert hass.states.is_state(sibling["supply_power"], supply)
+        assert hass.states.is_state(
+            sibling["sync_status"],
+            "brightness_unknown" if dimmable and expected is None else "estimated",
+        )
+
+    expected = 43 if mode == Mode.STEADY_WHITE and brightness is not None else None
+    check_light(expected, supply="on")
+    with patch.object(tx, "async_send_command", send):
+        async with asyncio.timeout(2):
+            active = asyncio.create_task(call(hass, target, "turn_on", effect=Mode.STEADY_COLOR))
+            try:
+                await entered.wait()
+                check_light(expected, supply="off")
+                if interrupt == "external":
+                    await hass.services.async_call(
+                        "switch", "turn_off", {"entity_id": "switch.sibling"}, blocking=True
+                    )
+                    assert hass.states.is_state(sibling["light"], "off")
+                    assert hass.states.get(sibling["light"]).attributes[
+                        "supported_color_modes"
+                    ] == ["onoff"]
+                elif interrupt == "cancel":
+                    active.cancel()
+                    await asyncio.sleep(0)
+                    check_light(expected, supply="off")
+                elif interrupt == "unload":
+                    with patch.object(tree, "begin_close", begin_close):
+                        change = asyncio.create_task(
+                            hass.config_entries.async_unload(entry.entry_id)
+                        )
+                        await notified.wait()
+                    check_light(expected, supply="off")
+                elif interrupt == "brightness":
+                    with patch.object(tree.group, "prioritize_power", prioritize):
+                        change = asyncio.create_task(call(hass, sibling, "turn_on", brightness=64))
+                        await notified.wait()
+                    check_light(expected, supply="off")
+                    assert len(tx.commands) == 1
+            finally:
+                release.set()
+            result = (await asyncio.gather(active, return_exceptions=True))[0]
+            if interrupt in ("unload", "brightness"):
+                await change
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert isolated.isolated_by is None
+    if interrupt == "external":
+        assert isinstance(result, HomeAssistantError)
+        assert hass.states.is_state(sibling["supply_power"], "off")
+        assert hass.states.is_state(sibling["light"], "off")
+    else:
+        if interrupt == "cancel":
+            assert isinstance(result, asyncio.CancelledError)
+        elif interrupt == "unload":
+            assert isinstance(result, HomeAssistantError)
+        else:
+            assert result is None
+        check_light(65 if interrupt == "brightness" else expected, supply="on")
+    if interrupt == "brightness":
+        assert hass.states.is_state(sibling["rf_white"], "4")
+        assert [command.burst for command in tx.commands] == [
+            encode(tree.model, command) for command in (Command.COLOR, Command.UP)
+        ]
+        assert [state for plug, state, _ in transitions if plug == "switch.sibling"] == [
+            "off",
+            "on",
+        ]
+
+
+@pytest.mark.parametrize(
+    "failure", ["before", "after", "timeout", "unavailable", "both", "cancelled"]
+)
+async def test_restore_failure_reconciles_only_the_affected_sibling(hass, control, failure):
+    load, tx, _, _ = control
+    entry, target = await load(Model.PDT015, "target")
+    third, unaffected = await load(Model.PDT015, "third")
+    other, sibling = await load(Model.PDT015, "sibling")
+    tree = establish(entry, True, Mode.STEADY_WHITE)
+    isolated = establish(other, True, Mode.STEADY_WHITE)
+    establish(third, True, Mode.STEADY_WHITE)
+    original_set, timeout = isolated.plug.set, asyncio.timeout
+    attempts, timers = [], []
+
+    def capture_timeout(delay):
+        timer = timeout(delay)
+        timers.append(timer)
+        return timer
+
+    async def set_supply(on):
+        if on and failure in ("before", "both", "cancelled"):
+            attempts.append("switch.sibling")
+            if failure == "cancelled":
+                raise asyncio.CancelledError
+            raise error("plug_unavailable")
+        await original_set(on)
+
+    async def turn_on(request):
+        plug = request.data["entity_id"]
+        attempts.append(plug)
+        if plug == "switch.sibling":
+            if failure == "timeout":
+                timers[-1].reschedule(hass.loop.time())
+                return
+            if failure == "unavailable":
+                hass.states.async_set(plug, "unavailable")
+                return
+        hass.states.async_set(plug, "on")
+        if plug == "switch.sibling" and failure == "after":
+            raise HomeAssistantError("Provider raised after switching on")
+
+    def reject_rf(_):
+        if failure == "both":
+            raise HomeAssistantError("Native transmission failed")
+
+    hass.services.async_register("switch", "turn_on", turn_on)
+    tx.sent = reject_rf
+    with (
+        patch.object(isolated.plug, "set", set_supply),
+        patch.object(asyncio, "timeout", capture_timeout),
+        pytest.raises(
+            asyncio.CancelledError if failure == "cancelled" else HomeAssistantError
+        ) as exc,
+    ):
+        await call(hass, target, "turn_on", effect=Mode.STEADY_COLOR)
+    await hass.async_block_till_done()
+    assert attempts == ["switch.sibling", "switch.third"]
+    assert hass.states.is_state(unaffected["supply_power"], "on")
+    assert hass.states.is_state(unaffected["light"], "on")
+    assert hass.states.is_state(unaffected["sync_status"], "estimated")
+    assert isolated.isolated_by is None
+    assert hass.states.is_state(sibling["sync_status"], "interrupted")
+    if failure == "both":
+        assert exc.value.translation_key == "rf_failed"
+        assert "restoration also failed" in exc.value.__notes__[0]
+        assert tree.rf.mode is None
+    else:
+        if failure != "cancelled":
+            assert exc.value.translation_key == "restore_failed"
+        assert tree.rf.mode == Mode.STEADY_COLOR and tree.effect == Mode.STEADY_COLOR
+    if failure == "unavailable":
+        assert hass.states.is_state(sibling["light"], "unavailable")
+        assert hass.states.is_state(sibling["supply_power"], "unknown")
+        assert isolated.desired is None and isolated.rf == Estimate()
+    else:
+        supply = "on" if failure == "after" else "off"
+        assert hass.states.is_state(sibling["light"], supply)
+        assert hass.states.is_state(sibling["supply_power"], supply)
+        assert hass.states.is_state(sibling["rf_power"], "on")
+        assert hass.states.is_state(sibling["rf_white"], "3")
+    if failure == "timeout":
+        assert exc.value.__cause__.translation_key == "plug_timeout"
+    if failure == "before":
+        assert await hass.config_entries.async_reload(other.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.is_state(sibling["light"], "off")
+        assert hass.states.is_state(sibling["rf_power"], "on")
+        assert hass.states.is_state(sibling["sync_status"], "restored")
+        assert attempts == ["switch.sibling", "switch.third"]
+
+
+async def test_failed_restoration_preserves_queued_explicit_recovery(hass, control):
+    load, tx, _, _ = control
+    entry, target = await load(Model.PDT015, "target")
+    other, sibling = await load(Model.PDT015, "sibling")
+    tree = establish(entry, True, Mode.STEADY_WHITE)
+    isolated = establish(other, True, Mode.STEADY_WHITE)
+    entered, release, queued, recovery, confirm = (asyncio.Event() for _ in range(5))
+    original_send = tx.async_send_command
+    original_set = isolated.plug.set
+    original_prioritize = tree.group.prioritize_power
+    attempts = 0
+
+    async def send(command):
+        await original_send(command)
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+
+    async def set_supply(on):
+        nonlocal attempts
+        if on:
+            attempts += 1
+            if attempts == 1:
+                raise error("plug_unavailable")
+            recovery.set()
+            await confirm.wait()
+        await original_set(on)
+
+    def prioritize():
+        original_prioritize()
+        queued.set()
+
+    with (
+        patch.object(tx, "async_send_command", send),
+        patch.object(isolated.plug, "set", set_supply),
+    ):
+        async with asyncio.timeout(2):
+            primary = asyncio.create_task(call(hass, target, "turn_on", effect=Mode.STEADY_COLOR))
+            try:
+                await entered.wait()
+                with patch.object(tree.group, "prioritize_power", prioritize):
+                    explicit = asyncio.create_task(call(hass, sibling, "turn_on"))
+                    await queued.wait()
+            finally:
+                release.set()
+            try:
+                await recovery.wait()
+                assert isolated.desired is False and isolated.pending_control.power is True
+                assert hass.states.is_state(sibling["light"], "on")
+                assert hass.states.is_state(sibling["supply_power"], "off")
+                assert hass.states.is_state(sibling["sync_status"], "interrupted")
+            finally:
+                confirm.set()
+            with pytest.raises(HomeAssistantError) as exc:
+                await primary
+            assert exc.value.translation_key == "restore_failed"
+            await explicit
+    assert attempts == 2 and len(tx.commands) == 1
+    assert isolated.desired is True and isolated.pending_control is isolated.isolated_by is None
+    assert hass.states.is_state(sibling["supply_power"], "on")
+    assert hass.states.is_state(sibling["sync_status"], "estimated")
+
+
+async def test_external_off_while_waiting_to_restore_sibling(hass, control):
+    load, _, manager, transitions = control
+    primary, target = await load(Model.PDT015, "target")
+    other, sibling = await load(Model.PDT015, "sibling")
+    establish(primary, True, Mode.STEADY_WHITE)
+    isolated = establish(other, True, Mode.STEADY_WHITE)
+    waiting, release = asyncio.Event(), asyncio.Event()
+    original = manager.clock.until
+
+    async def until(deadline):
+        if isolated.plug.on is False and deadline == isolated.plug.deadline(isolated.supply.reset):
+            waiting.set()
+            await release.wait()
+        await original(deadline)
+
+    with patch.object(manager.clock, "until", until):
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(call(hass, target, "turn_on", effect=Mode.STEADY_COLOR))
+            try:
+                await waiting.wait()
+                await hass.services.async_call(
+                    "switch", "turn_off", {"entity_id": "switch.sibling"}, blocking=True
+                )
+                assert hass.states.is_state(sibling["light"], "off")
+                assert isolated.isolated_by is None
+            finally:
+                release.set()
+            with pytest.raises(HomeAssistantError) as exc:
+                await task
+            assert exc.value.translation_key == "interrupted"
+    assert [state for plug, state, _ in transitions if plug == "switch.sibling"] == ["off", "off"]
+    assert hass.states.is_state(sibling["rf_power"], "on")
+    assert hass.states.is_state(sibling["sync_status"], "estimated")
+
+
+@pytest.mark.parametrize("model", list(Model))
+async def test_dropped_native_repeats_publish_one_receiver_change(
+    hass, control, radios, captured_frames, model
+):
+    load, tx, manager, _ = control
+    entry, ids = await load(model, receiver=True)
+    tree = establish(entry, True, Mode.STEADY_WHITE)
+    command = {Model.PDT015: Command.TOGGLE, Model.PDT002: Command.DOWN}.get(model, Command.NEXT)
+    frame = captured_frames.get(model) or (*encode(model, command).pulses[:67], -10000)
+    start = manager.clock.now()
+    period = repeat_period(model)
+    revision = tree.group.revision
+    for slot in (0, 3, repeat_slots(model) - 1):
+        manager.clock.time = start + slot * period
+        radios[1].emit(RadioFrequencyReceivedSignal(list(frame)))
+        assert tree.group.revision == revision + 1
+        if model == Model.PDT015:
+            assert published(hass, ids) == ("off", None, "off", Mode.STEADY_WHITE)
+        elif model == Model.PDT002:
+            assert hass.states.is_state(ids["rf_white"], "2")
+            assert hass.states.is_state(ids["rf_color"], "9")
+        else:
+            assert published(hass, ids) == ("on", Mode.FADING_WHITE, "on", Mode.FADING_WHITE)
+    assert not tx.commands
+
+
+async def test_reloading_only_rx_listener_mid_press_does_not_replay_repeat(
+    hass, control, radios, captured_frames
+):
+    load, tx, manager, _ = control
+    model = Model.PDT002
+    entry, ids = await load(model, "target")
+    listener, _ = await load(model, "listener", receiver=True)
+    hass.states.async_set("switch.listener", "off")
+    await hass.async_block_till_done()
+    manager.clock.time += 2
+    tree = establish(entry, True, Mode.STEADY_WHITE)
+    frame = RadioFrequencyReceivedSignal(list(captured_frames[model]))
+    radios[1].emit(frame)
+    revision = tree.group.revision
+    assert hass.states.is_state(ids["rf_white"], "2")
+    assert await hass.config_entries.async_reload(listener.entry_id)
+    await hass.async_block_till_done()
+    manager.clock.time += 2 * repeat_period(model)
+    radios[1].emit(frame)
+    assert tree.group.revision == revision
+    assert hass.states.is_state(ids["rf_white"], "2") and not tx.commands
